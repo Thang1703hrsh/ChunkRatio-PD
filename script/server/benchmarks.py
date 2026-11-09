@@ -13,6 +13,7 @@ import argparse
 import json
 import math
 import os
+import queue
 import random
 import subprocess
 import sys
@@ -21,7 +22,29 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT))
+sys.path.insert(0,str(ROOT/'script'/'server'))
+from run_pair import OOM_EXIT
 TASKS = {'winogrande':5,'truthfulqa_mc2':0}
+
+
+class OutOfMemory(Exception):
+    """An lm-eval run stopped by a CUDA out-of-memory error."""
+
+
+def lm_eval(command: list[str], env: dict[str,str]) -> None:
+    """One lm-eval run, its output relayed to ours as it comes; raises OutOfMemory when the run failed with a CUDA
+    out-of-memory error (benchmarks.py then exits with OOM_EXIT, DECISIONS 99), CalledProcessError otherwise."""
+    process = subprocess.Popen(command,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+    tail = b''
+    for chunk in iter(lambda: process.stdout.read1(1 << 16),b''):
+        sys.stdout.buffer.write(chunk)
+        sys.stdout.buffer.flush()
+        tail = (tail+chunk)[-20000:]
+    if process.wait():
+        text = tail.decode('utf-8',errors='replace')
+        if 'out of memory' in text.lower() or 'OutOfMemoryError' in text:
+            raise OutOfMemory(f'CUDA out of memory: {" ".join(command)}')
+        raise subprocess.CalledProcessError(process.returncode,command)
 
 
 def read(folder: Path, task: str) -> dict:
@@ -80,17 +103,30 @@ def main() -> int:
     out = Path(args.output)
     gpus = [g for g in args.gpus.split(',') if g]
     jobs = [(name,task) for task in TASKS for name in models]
-    def run_job(index_job: tuple[int,tuple[str,str]]) -> None:
-        index,(name,task) = index_job
+    # Each run takes a free GPU (--gpus 0,0,1,1: two runs per GPU) and gives it back when it ends, so a run that
+    # waits never starts beside a running one while another GPU idles (DECISIONS 99).
+    free = queue.Queue()
+    for gpu in gpus:
+        free.put(gpu)
+    def run_job(job: tuple[str,str]) -> None:
+        name,task = job
         folder = out/task/name
         if list(folder.rglob(f'samples_{task}_*.jsonl')):
             return
-        env = {**os.environ,'CUDA_VISIBLE_DEVICES':gpus[index % len(gpus)],'HF_DATASETS_TRUST_REMOTE_CODE':'1'}
-        subprocess.run([sys.executable,'-m','lm_eval','--model','hf','--model_args',f'pretrained={models[name]},dtype=float32',
-                        '--tasks',task,'--num_fewshot',str(TASKS[task]),'--batch_size','32','--device','cuda',
-                        '--log_samples','--output_path',str(folder)],env=env,check=True)
-    with ThreadPoolExecutor(max_workers=len(gpus)) as pool:
-        list(pool.map(run_job,enumerate(jobs)))
+        gpu = free.get()
+        try:
+            env = {**os.environ,'CUDA_VISIBLE_DEVICES':gpu,'HF_DATASETS_TRUST_REMOTE_CODE':'1'}
+            lm_eval([sys.executable,'-m','lm_eval','--model','hf','--model_args',f'pretrained={models[name]},dtype=float32',
+                     '--tasks',task,'--num_fewshot',str(TASKS[task]),'--batch_size','32','--device','cuda',
+                     '--log_samples','--output_path',str(folder)],env)
+        finally:
+            free.put(gpu)
+    try:
+        with ThreadPoolExecutor(max_workers=len(gpus)) as pool:
+            list(pool.map(run_job,jobs))
+    except OutOfMemory as error:
+        print(error,flush=True)
+        return OOM_EXIT
     lines,summary = [],{}
     for task in TASKS:
         scores = {name:read(out/task/name,task) for name in models}

@@ -13,7 +13,8 @@ Each pair becomes jobs:
 A GPU has two units: collection takes a whole GPU (it is compute-bound), a training takes 2 / trainings_per_gpu,
 held-out and benchmark jobs one. When a GPU frees, the highest-priority ready job that fits starts:
 train > heldout > collect > bench > bench-base, then pair order (put the pair with the longest training first).
-A job that shared a GPU and ran out of memory is retried once on a whole GPU. A failed job stops only its own
+A job that shared a GPU and ran out of memory (exit status OOM_EXIT of run_pair.py or benchmarks.py; DECISIONS 99)
+is retried once on a whole GPU. A failed job stops only its own
 pair's later jobs. Finished jobs are marked in <root>/<pair>/<scale>/schedule/, so rerunning the same command
 skips them (each run_pair stage also resumes on its own); --fresh ignores the marks.
 
@@ -36,6 +37,8 @@ from typing import Callable
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT))
+sys.path.insert(0,str(ROOT/'script'/'server'))
+from run_pair import OOM_EXIT, gpu_memory_gb
 UNITS = 2
 RANK = {'train':0,'heldout':1,'collect':2,'bench':3,'bench-base':4,'prep':5,'push':6}
 
@@ -60,13 +63,6 @@ class Job:
 
     def key(self) -> tuple:
         return (RANK[self.kind],self.pair_rank,self.order)
-
-
-def oom(logfile: Path | None) -> bool:
-    if not logfile or not logfile.exists():
-        return False
-    tail = logfile.read_text(encoding='utf-8',errors='replace')[-50000:]
-    return 'out of memory' in tail.lower() or 'OutOfMemoryError' in tail
 
 
 class Scheduler:
@@ -123,7 +119,7 @@ class Scheduler:
                                                           'seconds':round(time.time()-began)}),encoding='utf-8')
                     self.events.append(('done',job.name,gpu))
                     log(f'done  {job.name} in {(time.time()-began)/60:.1f} min')
-                elif job.units and job.units < UNITS and not job.retried and oom(job.log):
+                elif job.units and job.units < UNITS and not job.retried and status == OOM_EXIT:
                     job.units,job.retried,job.state = UNITS,True,'waiting'
                     self.events.append(('oom-retry',job.name,gpu))
                     log(f'{job.name}: out of GPU memory beside another job; retrying on a whole GPU')
@@ -237,8 +233,6 @@ def main() -> int:
     elif args.dry_run:
         gpu_gb = 179.
     else:
-        sys.path.insert(0,str(ROOT/'script'/'server'))
-        from run_pair import gpu_memory_gb
         gpu_gb = gpu_memory_gb(gpus)
     jobs = build_jobs(args,gpu_gb)
     if args.dry_run:

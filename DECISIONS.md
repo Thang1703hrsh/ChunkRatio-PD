@@ -680,3 +680,22 @@ distillation stage (`scripts/run_narval.py`); it has no SFT or teacher-DPO code 
     estimated hours (A100-derived, not B200-measured) gives about 36 h for the three pairs in the order Llama,
     Qwen3-8B, Qwen3-0.6B, against about 44 h one pair after another; the bound for two fully busy GPUs is about 33.5 h.
     Tests: test_scheduler_*, test_run_all_dry_run_plans_pairs.
+
+## Review of the server launcher (user request, 9 November 2026)
+
+99. **Server launcher fixes (review of e0a0803; no result changes).** (a) Out-of-memory retries: run_all.py read
+    "out of memory" in a job's log, but run_pair.py's traceback prints the source line of its own OOM check, so every
+    failed run_pair job looked like an OOM and a failed half-GPU job (training of the 0.6B and Llama pairs,
+    held-out, benchmarks) was always retried on a whole GPU. run_pair.py now reports a failed stage in one line and
+    exits with `OOM_EXIT` (75) only when the stage ran out of GPU memory (else 1). benchmarks.py, which the rho/NARVAL
+    job runs directly, relays lm-eval's output, checks it and exits with `OOM_EXIT` too. The scheduler retries on
+    that status alone. (b) GPU slots: `run_pair.parallel` and benchmarks.py gave job i the slot i mod #slots, so
+    with more jobs than slots a waiting job started beside a running one while another GPU idled (three gammas of
+    the Qwen3-8B pair on two GPUs: two trainings on one B200). Each job now takes a free slot from a queue and gives
+    it back when it ends. (c) x10 and x30 share the 20,480-row data folder and its `prepared.json`, so the scale
+    prepared second skipped prepare and its configs named a prompt subset that was never written. The subset is now
+    its own step, done when its file exists (written atomically); `prepared.json` marks only the shared data.
+    Tests: test_scheduler_does_not_retry_failures_that_only_mention_memory, test_scheduler_oom_retry_and_failure_isolation
+    (now on the exit status), test_run_pair_exit_status_tells_oom_from_other_failures,
+    test_benchmarks_exit_status_tells_oom_from_other_failures, test_parallel_starts_each_job_on_a_free_slot,
+    test_benchmarks_start_each_run_on_a_free_gpu, test_x30_prepares_its_subset_after_x10.

@@ -1,5 +1,6 @@
 """Server launcher for the three riskKD (NARVAL) pairs (DECISIONS 93)."""
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -188,7 +189,16 @@ def scheduler_jobs(tmp_path: Path, durations: dict[str,float]):
     return jobs
 
 
-def fake_execute(durations: dict[str,float], record: list, fail: set = frozenset(), oom_once: set = frozenset()):
+# What a failed stage leaves in a run_all job log: run_pair.py's traceback prints its own out-of-memory check, so
+# the words appear whatever the failure was (DECISIONS 99).
+TRACEBACK = ("    raise StageFailed(command,status,logfile,'out of memory' in tail.lower() or 'OutOfMemoryError' in tail)\n"
+             'run_pair.StageFailed: failed (1): python -m chunkratio evaluate --config c.json -- see c.log\n')
+
+
+def fake_execute(durations: dict[str,float], record: list, fail: set = frozenset(), oom_once: set = frozenset(),
+                 oom_status: int = 1):
+    """Fake job runner: `fail` jobs exit 1 after writing that traceback to their log; `oom_once` jobs exit with
+    `oom_status` on their first attempt and succeed on the next."""
     import threading
     import time
     lock,seen = threading.Lock(),set()
@@ -201,9 +211,11 @@ def fake_execute(durations: dict[str,float], record: list, fail: set = frozenset
             record.append(('end',name,gpu,time.time()))
         if name in oom_once and name not in seen:
             seen.add(name)
-            logfile.write_text('torch.OutOfMemoryError: CUDA out of memory',encoding='utf-8')
+            return oom_status
+        if name in fail:
+            logfile.write_text(TRACEBACK,encoding='utf-8')
             return 1
-        return 1 if name in fail else 0
+        return 0
     return execute
 
 
@@ -238,14 +250,14 @@ def test_scheduler_fills_both_gpus_and_respects_dependencies(tmp_path: Path) -> 
 
 
 def test_scheduler_oom_retry_and_failure_isolation(tmp_path: Path) -> None:
-    """A half-GPU job that runs out of memory reruns on a whole GPU; a failed job cancels only its own pair."""
+    """A half-GPU job that exits with OOM_EXIT reruns on a whole GPU; a failed job cancels only its own pair."""
     sys.path.insert(0,'script/server')
-    from run_all import Scheduler
+    from run_all import OOM_EXIT, Scheduler
     durations = {'prep':.01,'collect':.01,'train':.02,'heldout':.01}
     record = []
     jobs = scheduler_jobs(tmp_path,durations)
-    ok = Scheduler(jobs,['0','1'],fake_execute(durations,record,fail={'big/collect/1'},oom_once={'small/train/g'}),
-                   poll=.002).run()
+    ok = Scheduler(jobs,['0','1'],fake_execute(durations,record,fail={'big/collect/1'},oom_once={'small/train/g'},
+                                               oom_status=OOM_EXIT),poll=.002).run()
     states = {j.name:j.state for j in jobs}
     assert not ok and states['big/collect/1'] == 'failed' and states['big/train/g'] == 'cancelled'
     assert states['small/heldout/g'] == 'done'
@@ -263,3 +275,192 @@ def test_run_all_dry_run_plans_pairs() -> None:
     assert len(re.findall(r'/collect/\d+ +GPU 2/2',out.stdout)) == 8 and 'qwen3_1p7b_to_0p6b/train/0.05' in out.stdout
     assert '--collect-shards 4 --shard-indices 3' in out.stdout and '--pair-sources all' in out.stdout
     assert 'qwen3_8b_to_1p7b/push' in out.stdout and 'benchmarks.py --pair qwen3_8b_to_1p7b --gpus <gpu>' in out.stdout
+
+
+def test_scheduler_does_not_retry_failures_that_only_mention_memory(tmp_path: Path) -> None:
+    """A half-GPU job that exits with status 1 is not retried, although its log holds run_pair's traceback with the
+    words 'out of memory' (it printed its own OOM check); its pair's later jobs are cancelled (DECISIONS 99)."""
+    sys.path.insert(0,'script/server')
+    from run_all import Scheduler
+    durations = {'prep':.01,'collect':.01,'train':.02,'heldout':.01}
+    record = []
+    jobs = scheduler_jobs(tmp_path,durations)
+    ok = Scheduler(jobs,['0','1'],fake_execute(durations,record,fail={'small/train/g'}),poll=.002).run()
+    states = {j.name:j.state for j in jobs}
+    assert not ok and states['small/train/g'] == 'failed' and states['small/heldout/g'] == 'cancelled'
+    assert sum(1 for e,n,g,t in record if e == 'start' and n == 'small/train/g') == 1
+
+
+def test_parallel_starts_each_job_on_a_free_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With one process per GPU (the Qwen3-8B plan), a job that waits starts on the GPU that freed first, never beside
+    a running job: three trainings on two GPUs, the first held until the third has started (DECISIONS 99)."""
+    import threading
+    sys.path.insert(0,'script/server')
+    import run_pair
+    lock,release = threading.Lock(),threading.Event()
+    running,starts = {'0':0,'1':0},[]
+    def run(command,gpu,logfile,dry):
+        with lock:
+            running[gpu] += 1
+            starts.append((command[0],gpu,running[gpu]))
+            if len(starts) == 3:
+                release.set()
+        if command[0] == 'long':
+            release.wait(10)
+        with lock:
+            running[gpu] -= 1
+    monkeypatch.setattr(run_pair,'run',run)
+    jobs = [(['long'],Path('a.log')),(['short'],Path('b.log')),(['third'],Path('c.log'))]
+    worker = threading.Thread(target=run_pair.parallel,args=(jobs,['0','1'],1,False),daemon=True)
+    worker.start()
+    worker.join(30)
+    assert not worker.is_alive(), 'parallel() never finished (a slot was not given back)'
+    gpu = {name:g for name,g,_ in starts}
+    assert [n for _,_,n in starts] == [1,1,1]
+    assert gpu['third'] == gpu['short'] != gpu['long']
+
+
+def prepared_pair(root: Path, rows: str = 'rows20480') -> Path:
+    """qwen3_1p7b_to_0p6b under `root` as prepare leaves it (revisions, prepared data, splits, weight-check evidence),
+    with five hand-made prompts: t1-t3 train, h1 head_val, s1 select. Returns the data folder."""
+    base = root/'qwen3_1p7b_to_0p6b'
+    data = base/'data'/rows
+    data.mkdir(parents=True)
+    (base/'data'/'revisions.json').write_text(json.dumps(REVISIONS),encoding='utf-8')
+    (data/'prepared.json').write_text('{}',encoding='utf-8')
+    (data/'ultrafeedback_train.splits.json').write_text(json.dumps({'assignment_sha256':'h'}),encoding='utf-8')
+    prompts = [{'id':i,'group_id':i,'split':s,'prompt_ids':[1,2],'messages':[{'role':'user','content':i}]}
+               for i,s in (('t1','train'),('t2','train'),('t3','train'),('h1','head_val'),('s1','select'))]
+    (data/'ultrafeedback_train.jsonl').write_text(''.join(json.dumps(p)+'\n' for p in prompts),encoding='utf-8')
+    (base/'teacher_reference_evidence.json').write_text(json.dumps({**EVIDENCE,'nearest':True,'sources':{}}),
+                                                        encoding='utf-8')
+    return data
+
+
+def test_x30_prepares_its_subset_after_x10(tmp_path: Path) -> None:
+    """x10 and x30 share the 20,480-row data folder: once x10 is prepared, an x30 prepare still writes its own prompt
+    subset (all five prompts fit the x30 sizes), its configs name that file and x10's subset is untouched
+    (DECISIONS 99)."""
+    root = Path(os.path.relpath(tmp_path))
+    data = prepared_pair(root)
+    (data/'ultrafeedback_train_x10.jsonl').write_text('x10\n',encoding='utf-8')
+    out = subprocess.run([sys.executable,'script/server/run_pair.py','--pair','qwen3_1p7b_to_0p6b','--scale','x30',
+                          '--stages','prepare','--gpu-memory-gb','180','--root',str(root)],capture_output=True,text=True,
+                         timeout=120)
+    assert out.returncode == 0, out.stderr
+    subset = data/'ultrafeedback_train_x30.jsonl'
+    assert subset.exists(), out.stdout
+    assert [json.loads(l)['id'] for l in subset.read_text(encoding='utf-8').splitlines()] == ['h1','s1','t1','t2','t3']
+    config = root/'qwen3_1p7b_to_0p6b'/'x30'/'configs'/'crpd_raw-alpha0p03-gamma0p05-all.json'
+    assert Path(json.loads(config.read_text(encoding='utf-8'))['prompts']) == subset
+    assert (data/'ultrafeedback_train_x10.jsonl').read_text(encoding='utf-8') == 'x10\n'
+
+
+# lm-eval stand-in for benchmarks.py: records each run's GPU and times, writes four samples; STUB_HOLD
+# ('<task>|<model part>') keeps that run going until a third run has started, STUB_FAIL ('oom|<model part>' or
+# 'error|<model part>') makes those runs fail with a CUDA out-of-memory error or another error.
+STUB_LM_EVAL = r'''
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+parser = argparse.ArgumentParser()
+for flag in ('--model_args','--tasks','--output_path'):
+    parser.add_argument(flag)
+args,_ = parser.parse_known_args()
+model = args.model_args.split(',')[0].split('=',1)[1]
+record = Path(os.environ['STUB_RECORD'])
+def note(event):
+    with open(record,'a',encoding='utf-8') as out:
+        out.write(json.dumps({'event':event,'model':model,'task':args.tasks,'gpu':os.environ.get('CUDA_VISIBLE_DEVICES'),
+                              'time':time.time()})+'\n')
+note('start')
+release = record.with_name('release')
+if sum('"start"' in line for line in record.read_text(encoding='utf-8').splitlines()) >= 3:
+    release.touch()
+task,_,part = os.environ.get('STUB_HOLD','|').partition('|')
+if args.tasks == task and part in model:
+    deadline = time.time()+30
+    while not release.exists() and time.time() < deadline:
+        time.sleep(.02)
+kind,_,part = os.environ.get('STUB_FAIL','|').partition('|')
+if kind and part in model:
+    print('torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 20.00 GiB' if kind == 'oom' else
+          'RuntimeError: dataset not found',file=sys.stderr)
+    note('end')
+    raise SystemExit(1)
+folder = Path(args.output_path)/'stub'
+folder.mkdir(parents=True,exist_ok=True)
+(folder/f'samples_{args.tasks}_2026-11-09T00-00-00.jsonl').write_text(
+    ''.join(json.dumps({'doc_id':i,'acc':float(i % 2)})+'\n' for i in range(4)),encoding='utf-8')
+note('end')
+'''
+
+
+@pytest.fixture
+def stub_lm_eval(tmp_path: Path):
+    """(environment builder, record file) for subprocesses that should run the lm-eval stand-in."""
+    package = tmp_path/'stub'/'lm_eval'
+    package.mkdir(parents=True)
+    (package/'__init__.py').write_text('',encoding='utf-8')
+    (package/'__main__.py').write_text(STUB_LM_EVAL,encoding='utf-8')
+    record = tmp_path/'stub'/'record.jsonl'
+    def env(hold: str = '|', fail: str = '|') -> dict:
+        path = os.pathsep.join(p for p in (str(package.parent),os.environ.get('PYTHONPATH')) if p)
+        return {**os.environ,'PYTHONPATH':path,'STUB_RECORD':str(record),'STUB_HOLD':hold,'STUB_FAIL':fail}
+    return env,record
+
+
+def test_benchmarks_start_each_run_on_a_free_gpu(tmp_path: Path, stub_lm_eval) -> None:
+    """Each lm-eval run gets a free GPU: while the first run (rho, Winogrande) is held, the third run starts on the
+    GPU the second one finished on, never beside the held run; all four runs end in a summary (DECISIONS 99)."""
+    env,record = stub_lm_eval
+    out = subprocess.run([sys.executable,'script/server/benchmarks.py','--pair','qwen3_1p7b_to_0p6b','--gpus','0,1',
+                          '--output',str(tmp_path/'bench')],capture_output=True,text=True,
+                         env=env(hold='winogrande|deita-sft-student'),timeout=120)
+    assert out.returncode == 0, out.stderr
+    events = sorted((json.loads(l) for l in record.read_text(encoding='utf-8').splitlines()),key=lambda e:e['time'])
+    running,peak = {},0
+    for e in events:
+        running[e['gpu']] = running.get(e['gpu'],0)+(1 if e['event'] == 'start' else -1)
+        peak = max(peak,running[e['gpu']])
+    assert peak == 1 and sum(e['event'] == 'start' for e in events) == 4
+    assert (tmp_path/'bench'/'summary.md').exists()
+
+
+def test_benchmarks_exit_status_tells_oom_from_other_failures(tmp_path: Path, stub_lm_eval) -> None:
+    """An lm-eval run stopped by a CUDA out-of-memory error makes benchmarks.py exit with OOM_EXIT, which run_all.py
+    retries on a whole GPU (its rho/NARVAL job runs benchmarks.py directly); another failure exits with 1. lm-eval's
+    own output still reaches benchmarks.py's (the run logs)."""
+    env,_ = stub_lm_eval
+    def run(fail: str, output: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable,'script/server/benchmarks.py','--pair','qwen3_1p7b_to_0p6b','--gpus','0',
+                               '--output',str(tmp_path/output)],capture_output=True,text=True,env=env(fail=fail),
+                              timeout=120)
+    first,second = run('oom|riskkd','a'),run('error|riskkd','b')
+    oom,other = first.returncode,second.returncode
+    assert oom != other and other == 1
+    assert 'RuntimeError: dataset not found' in second.stdout
+    sys.path.insert(0,'script/server')
+    from run_pair import OOM_EXIT
+    assert oom == OOM_EXIT
+
+
+def test_run_pair_exit_status_tells_oom_from_other_failures(tmp_path: Path, stub_lm_eval) -> None:
+    """A stage stopped by a CUDA out-of-memory error makes run_pair.py exit with OOM_EXIT and any other failure with
+    1, so run_all.py tells them apart without reading log text (benchmarks stage, lm-eval runs stubbed)."""
+    env,_ = stub_lm_eval
+    def status(fail: str, name: str) -> int:
+        root = Path(os.path.relpath(tmp_path/name))
+        prepared_pair(root)
+        return subprocess.run([sys.executable,'script/server/run_pair.py','--pair','qwen3_1p7b_to_0p6b','--scale','x10',
+                               '--stages','benchmarks','--eval-python',sys.executable,'--gpu-memory-gb','180',
+                               '--root',str(root)],capture_output=True,text=True,env=env(fail=fail),
+                              timeout=120).returncode
+    oom,other = status('oom|riskkd','a'),status('error|riskkd','b')
+    assert oom != other and other == 1
+    sys.path.insert(0,'script/server')
+    from run_pair import OOM_EXIT
+    assert oom == OOM_EXIT

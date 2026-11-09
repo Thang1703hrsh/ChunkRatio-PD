@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import queue
 import subprocess
 import sys
 import time
@@ -35,6 +36,9 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT))
 STAGES = ('prepare','verify','collect','train','heldout','benchmarks','push')
 DEFAULT_STEPS = {'smoke':(10,10),'x10':(150,150),'x30':(450,150)}  # (steps, selection interval); full: --passes over the pairs
+# Exit status of an invocation stopped by a CUDA out-of-memory error (EX_TEMPFAIL), also used by benchmarks.py:
+# run_all.py retries a job that shared a GPU on this status alone, never on log text (DECISIONS 99).
+OOM_EXIT = 75
 
 
 def log(message: str) -> None:
@@ -68,21 +72,29 @@ def run(command: list[str], gpu: str | None, logfile: Path, dry: bool) -> None:
 
 
 def parallel(jobs: list[tuple[list[str],Path]], gpus: list[str], per_gpu: int, dry: bool) -> None:
-    """Jobs over `per_gpu` slots on each GPU. A job that runs out of GPU memory is retried alone on a GPU after
-    the others (results do not depend on how many processes share a GPU); any other failure stops the run."""
+    """Jobs over `per_gpu` slots on each GPU, each started on a free slot: with more jobs than slots, a job that waits
+    takes the slot of the first job to finish, never a GPU that is still full (DECISIONS 99). A job that runs out of
+    GPU memory is retried alone on a GPU after the others (results do not depend on how many processes share a
+    GPU); any other failure stops the run."""
     slots = [g for _ in range(per_gpu) for g in gpus]
+    free = queue.Queue()
+    for gpu in slots:
+        free.put(gpu)
     retry = []
-    def worker(index_job: tuple[int,tuple[list[str],Path]]) -> None:
-        index,(command,logfile) = index_job
+    def worker(job: tuple[list[str],Path]) -> None:
+        command,logfile = job
+        gpu = free.get()
         try:
-            run(command,slots[index % len(slots)],logfile,dry)
+            run(command,gpu,logfile,dry)
         except StageFailed as error:
             if not (error.oom and per_gpu > 1):
                 raise
             log(f'out of GPU memory with {per_gpu} processes per GPU; will retry alone: {logfile.name}')
             retry.append((command,logfile))
+        finally:
+            free.put(gpu)
     with ThreadPoolExecutor(max_workers=len(slots)) as pool:
-        list(pool.map(worker,enumerate(jobs)))
+        list(pool.map(worker,jobs))
     if retry:
         parallel(retry,gpus,1,dry)
 
@@ -168,12 +180,12 @@ def main() -> int:
     log(f'pair {args.pair}, scale {args.scale}, GPUs {gpus}, variant {args.variant}, alpha {args.alpha}, '
         f'gammas {gammas}, pair_sources {args.pair_sources}, stages {stages}')
 
-    # prepare (CPU)
+    # prepare (CPU): the data of a row count, then the scale's prompt subset
     if 'prepare' in stages and not args.dry_run and not (data/'prepared.json').exists():
         from datasets import load_dataset
         from huggingface_hub import HfApi, snapshot_download
-        from chunkratio.artifacts import read_jsonl, write_json
-        from chunkratio.pilot import PREFERENCE_DATASET, REWARD_MODEL, pilot_subset
+        from chunkratio.artifacts import write_json
+        from chunkratio.pilot import PREFERENCE_DATASET, REWARD_MODEL
         api = HfApi()
         ckpt = spec['checkpoints']
         for role,source in ckpt.items():
@@ -218,6 +230,16 @@ def main() -> int:
         if not test_file.exists():
             run([py,'-m','chunkratio','prepare-data','--input',str(test_raw),'--output',str(test_file),
                  '--format','ultrafeedback','--assign-split','test',*tokenizer],None,logs/'prepare.log',False)
+        log('warm the Hugging Face cache (trio and selection RM)')
+        for source in ckpt.values():
+            snapshot_download(source['repo'],revision=source['revision'],allow_patterns=['*.json','*.safetensors','*.txt','*.jinja','*.model'])
+        snapshot_download(REWARD_MODEL,revision=revisions['reward_model'],allow_patterns=['*.json','*.safetensors','*.txt','*.model'])
+        write_json(data/'prepared.json',{'pair':args.pair,'uf_train_rows':rows,'revisions':revisions})
+    # x10 and x30 share the data folder above (the same 20,480 rows), so prepared.json cannot mark a scale's subset
+    # done: the subset file does, written atomically (DECISIONS 99).
+    if 'prepare' in stages and not args.dry_run and not train_file.exists():
+        from chunkratio.artifacts import atomic_bytes, read_jsonl
+        from chunkratio.pilot import pilot_subset
         all_rows = read_jsonl(data/'ultrafeedback_train.jsonl')
         if scale['subset']['train'] is None:
             # Full: every eligible train and head_val prompt, the same 64 hash-ranked select prompts as the pilots.
@@ -225,13 +247,8 @@ def main() -> int:
                             pilot_subset(all_rows,sizes={'select':64}),key=lambda r:r['id'])
         else:
             subset = pilot_subset(all_rows,sizes=scale['subset'])
-        train_file.write_text(''.join(json.dumps(r,ensure_ascii=False)+'\n' for r in subset),encoding='utf-8')
+        atomic_bytes(train_file,''.join(json.dumps(r,ensure_ascii=False)+'\n' for r in subset).encode('utf-8'))
         log(f'subset {args.scale}: {len(subset)} prompts')
-        log('warm the Hugging Face cache (trio and selection RM)')
-        for source in ckpt.values():
-            snapshot_download(source['repo'],revision=source['revision'],allow_patterns=['*.json','*.safetensors','*.txt','*.jinja','*.model'])
-        snapshot_download(REWARD_MODEL,revision=revisions['reward_model'],allow_patterns=['*.json','*.safetensors','*.txt','*.model'])
-        write_json(data/'prepared.json',{'pair':args.pair,'scale':args.scale,'rows':len(subset),'revisions':revisions})
 
     # verify (CPU)
     if 'verify' in stages and not args.dry_run and not args.skip_verify:
@@ -410,4 +427,9 @@ def main() -> int:
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except StageFailed as error:
+        # One line, not a traceback (it printed the OOM check of run()), and an exit status for run_all.py.
+        log(f'FAILED {error}'+(' (CUDA out of memory)' if error.oom else ''))
+        raise SystemExit(OOM_EXIT if error.oom else 1)
