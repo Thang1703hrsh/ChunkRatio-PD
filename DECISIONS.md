@@ -808,3 +808,16 @@ distillation stage (`scripts/run_narval.py`); it has no SFT or teacher-DPO code 
     per step of entry 103 and every training-time estimate built on it are superseded. Not done: the lm-eval
     benchmark environment (its precision and attention path were not measured); the same measurement for the Qwen3
     pairs (the sweep's own step times will show it).
+
+105. **Third interruption (30 November 2026, about 14:28 UTC): the sweep under `--no-cudnn-attention` has not run a
+    training step yet.** The Italy box was updated to commit 07bb7fb at 14:25:03 (the four cuDNN-path trainings
+    stopped, their four resume checkpoints removed to free 57 GB, the driver restarted with
+    `--run-pair-args=--no-cudnn-attention`; a lone flag needs the `=` form, argparse rejects it as a separate
+    value). The scheduler skipped both prepare jobs and started the first collection shard of each GPU at 14:25:08;
+    the provider stopped the instance about three minutes later, 28 minutes after it had come back. Restart queued
+    ("Required resources are currently unavailable"). Interruptions today: after about 20 minutes (Czechia), 96
+    minutes and 28 minutes (Italy). At 14:30 the cheapest verified-host on-demand offers with 140 GB GPUs were
+    4 x H200 at $14.54/h (Colorado, 0.6 days left), $17.76/h (Louisiana) and $18.75/h (United Kingdom, 24 days),
+    and no 4 x H200 interruptible offer below $17.55/h. Not done: any training step, selection or held-out check
+    with the flag inside the pipeline (the 1.74 s step of entry 104 was measured by the script beside the sweep);
+    the gamma sweep; the benchmark stage.
