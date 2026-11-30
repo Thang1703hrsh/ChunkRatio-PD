@@ -874,3 +874,57 @@ distillation stage (`scripts/run_narval.py`); it has no SFT or teacher-DPO code 
     against labels that sit 0.010-0.015 from 0.5; one pair in about 360 changes its preferred side. Limits: one
     smoke-scale sample per pair (60-64 states), the errors are of scoring fixed chunks; a bf16 collection also
     samples different chunks, which this does not measure. The sweep goes ahead in bf16 on the user's instruction.
+
+108. **x10 gamma sweep of the two 8B pairs, finished (on-demand UK box, 4 x H200 NVL, commit b84729f, 30 November
+    2026, `--collection-bf16 --no-cudnn-attention --pair-sources within`, alpha 0.03). Pilot scale: 640 train
+    prompts, 150 steps, 64 select and 64 held-out prompts, one seed. No full-scale training.**
+    (a) Run. 15:45:17-16:42:12 UTC, both `run_all.py` invocations exit 0 (Llama 2,400 s with `--skip-verify`,
+    Qwen3-8B 3,415 s including a 4.4 min weight check). Gammas 0.2 and 0.3 were added afterwards (16:44:33-17:06:17,
+    training and held-out check only, on the sweep's collection): post hoc, outside the pre-declared grid, chosen
+    after seeing that 0.1 scored best. To make room the eight finished sweep trainings' resume checkpoints (185 GB)
+    were deleted on the box first; their students, diagnostics and the collection remain.
+    (b) Results. Select RM is the FsfairX reward of the exported student on the 64 select prompts; held-out is
+    student minus rho on 64 test prompts with a bootstrap 95% interval; EOS, length (tokens) and 4-gram repetition
+    are the student's on the held-out prompts.
+
+    | Llama 8B -> 1B, gamma | Select RM | Held-out RM difference | Wins/losses | EOS | Length | Repetition |
+    |---|---:|---:|---:|---:|---:|---:|
+    | rho | -4.078 | | | 0.984 | 245 | 0.128 |
+    | 0.02 | -3.850 | +0.219 [-0.191, +0.651] | 26/24 | 0.984 | 276 | 0.148 |
+    | 0.03 | -3.893 | +0.278 [-0.173, +0.757] | 26/28 | 0.938 | 291 | 0.149 |
+    | 0.05 | -4.081 | +0.104 [-0.429, +0.629] | 35/25 | 0.938 | 298 | 0.169 |
+    | 0.1 | -3.771 | +0.166 [-0.333, +0.693] | 31/30 | 0.938 | 315 | 0.182 |
+    | 0.2 (post hoc) | -3.706 | +0.343 [-0.168, +0.859] | 35/29 | 0.969 | 296 | 0.164 |
+    | 0.3 (post hoc) | -3.411 | +0.418 [-0.115, +0.944] | 37/27 | 0.969 | 318 | 0.165 |
+
+    | Qwen3 8B -> 1.7B, gamma | Select RM | Held-out RM difference | Wins/losses | EOS | Length | Repetition |
+    |---|---:|---:|---:|---:|---:|---:|
+    | rho | -2.583 | | | 0.969 | 257 | 0.131 |
+    | 0.02 | -2.410 | +0.461 [-0.009, +0.936] | 34/14 | 0.969 | 254 | 0.136 |
+    | 0.03 | -2.349 | +0.594 [+0.077, +1.099] | 35/15 | 0.969 | 250 | 0.130 |
+    | 0.05 | -2.180 | +0.817 [+0.339, +1.355] | 34/17 | 0.984 | 257 | 0.126 |
+    | 0.1 | -2.002 | +1.086 [+0.577, +1.651] | 42/13 | 1.000 | 272 | 0.122 |
+    | 0.2 (post hoc) | -1.691 | +1.252 [+0.642, +1.879] | 44/13 | 0.953 | 300 | 0.126 |
+    | 0.3 (post hoc) | -1.740 | +1.189 [+0.589, +1.814] | 45/13 | 0.984 | 303 | 0.132 |
+
+    (c) Gamma by the pre-declared rule (best select RM among runs with held-out EOS of at least 90%), on the
+    pre-declared grid: 0.1 for both pairs. With the post hoc values the same rule gives 0.3 for Llama (the largest
+    value tried) and 0.2 for Qwen3-8B. Reading: for Qwen3-8B the held-out gain is significant from gamma 0.03 up
+    and levels off between 0.2 and 0.3; for Llama no gamma has a held-out interval that excludes zero, and every
+    gamma lengthens responses (245 to 276-318 tokens) and raises repetition (0.128 to 0.148-0.182). Not shown: how
+    gamma interacts with the number of steps (a full run has about 11 times as many), which entry 86 found to matter
+    at gamma 1; one seed.
+    (d) Measured times (per job, one H200 NVL). Collection, 6 shards per pair: 2.6-3.5 min each (Llama 18.2
+    GPU-min, Qwen3-8B 19.1), of which the candidate phases are 3.14 GPU-min (Llama: T+ generation 1.84, scoring
+    0.84, rho generation 0.46; 1,231 states) and 3.63 GPU-min (Qwen3-8B: 1.91, 0.92, 0.80; 1,180 states), against
+    15.4 and 15.2 GPU-min in FP32 on the Italy box (entry 103; a different host). Training job: 11.7-12.4 min
+    (Llama) and 17.4-17.7 min (Qwen3-8B); inside it 150 steps and two RM selections take 460-468 s and 747-756 s,
+    a selection about 83 s and 118 s, so a step is about 1.9-2.05 s and 3.4 s including the final checkpoint
+    (1.67-1.71 s per Llama step measured mid-training, GPUs at 97-100%). Held-out check: 5.6-5.9 and 6.9-7.4 min,
+    two per GPU.
+    (e) Benchmark stage, first run on a rented box: the evaluation environment (lm-eval 0.4.9.2, transformers
+    4.56.2, torch 2.11) installed and `benchmarks.py --pair qwen3_1p7b_to_0p6b` scored rho and NARVAL in 233 s,
+    exit 0: Winogrande 57.85 (rho) and 58.72 (NARVAL), TruthfulQA-MC2 45.91 and 45.15. Not done: benchmarks of any
+    CRPD student; the push stage.
+    (f) Copies: logs, configs, diagnostics and held-out reports of the smoke, sweep and post hoc runs are in
+    `output/vast-2026-11-30-uk/` (ignored by git). The students stay on the box.
