@@ -816,8 +816,8 @@ distillation stage (`scripts/run_narval.py`); it has no SFT or teacher-DPO code 
     value). The scheduler skipped both prepare jobs and started the first collection shard of each GPU at 14:25:08;
     the provider stopped the instance about three minutes later, 28 minutes after it had come back. Restart queued
     ("Required resources are currently unavailable"). Interruptions today: after about 20 minutes (Czechia), 96
-    minutes and 28 minutes (Italy). At 14:30 the cheapest verified-host on-demand offers with 140 GB GPUs were
-    4 x H200 at $14.54/h (Colorado, 0.6 days left), $17.76/h (Louisiana) and $18.75/h (United Kingdom, 24 days),
-    and no 4 x H200 interruptible offer below $17.55/h. Not done: any training step, selection or held-out check
+    minutes and 28 minutes (Italy). At 14:30 the on-demand 4 x H200 offers were $14.54/h (Colorado, 0.6 days
+    left), $15.63/h (Texas, reliability 0.87), $17.69/h (United Kingdom, 0.2 days left), $17.76/h (Louisiana, 1.1
+    days left) and $18.75/h (United Kingdom, 24 days left); the cheapest 4 x H200 interruptible offer was $17.55/h. Not done: any training step, selection or held-out check
     with the flag inside the pipeline (the 1.74 s step of entry 104 was measured by the script beside the sweep);
     the gamma sweep; the benchmark stage.
