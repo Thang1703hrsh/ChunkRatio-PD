@@ -719,3 +719,6 @@ distillation stage (`scripts/run_narval.py`); it has no SFT or teacher-DPO code 
     the suite passes); the gamma 0.1 `within` held-out figures quoted in script/server/README.md have no record in
     DECISIONS.md, REPORT.md or reports/. Tests: test_scheduler_fails_a_job_that_cannot_start,
     test_linux_launcher_runs_directly_from_any_folder.
+101. **Push done (30 November 2026).** After the user obtained write access, `crpd-server-fixes` (6db497c: DECISIONS 99
+    and 100) was pushed to origin as a new branch, with no force; `main` and `crpd-hda-review` stay at e0a0803. This
+    replaces the "Not done" status of 100 (c).
