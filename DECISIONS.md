@@ -821,3 +821,26 @@ distillation stage (`scripts/run_narval.py`); it has no SFT or teacher-DPO code 
     days left) and $18.75/h (United Kingdom, 24 days left); the cheapest 4 x H200 interruptible offer was $17.55/h. Not done: any training step, selection or held-out check
     with the flag inside the pipeline (the 1.74 s step of entry 104 was measured by the script beside the sweep);
     the gamma sweep; the benchmark stage.
+
+106. **On-demand box and bf16 collection (user instructions, 30 November 2026: "yes do it on bf 16", in answer to
+    renting the on-demand box and testing bf16 collection before the sweep). Conflict with the FP32 rule recorded
+    here.** (a) Conflict. CLAUDE.md requires chunk log-probabilities summed in FP32 or FP64, and entries 33 and 51
+    keep T+/T0 scoring and collection in FP32. With the new opt-in the collection forwards run under bf16
+    autocast; the softmax, log-softmax and sums are still FP32 (logits are cast first), weights stay FP32. The
+    user's instruction takes precedence; the default is unchanged and FP32.
+    (b) Change. `collection_autocast_dtype: bfloat16` (`run_pair.py --collection-bf16`): `pipeline()` wraps
+    `collect_prefixes` and `collect_candidates` (rho and T+ generation, T+/T0/rho scoring) in bf16 autocast. Accepted
+    for crpd_raw only (the correction and head stages are untouched), and only with `shared_prefix_scoring` or
+    `policy_autocast_dtype`, so training rescored rho itself and the margin still starts at zero (entry 51; test:
+    step-1 loss ln 2 on bf16-collected caches). Cache keys: a `collection_forward` entry with the autocast type and
+    the `cudnn_attention` setting enters every collection and target key when bf16 collection is on (bf16 forwards
+    take the cuDNN path of entry 104, which closes that entry's limitation); FP32 runs keep their keys. The run
+    config's recorded precision says "collection forwards under bf16 autocast". Tests: 3 new; suite 200 passed, 3
+    failed (the missing `tbpo-baseline` ref), 1 skipped.
+    (c) Known before the run, from entry 104 on the 1B rho: the same scoring pass took 0.74-0.78 s in bf16 against
+    4.4-4.8 s in FP32; bf16 scores differ from FP32 by 0.131 on average (largest 0.56) on scores of mean magnitude
+    45.45. Entry 86 puts the teacher gap at tens of nats per chunk. Not measured yet: the 8B teachers' speed and
+    how far the targets move; the box measures both before the sweep (next entry).
+    (d) Box: vast.ai instance 63346167, United Kingdom, 4 x H200 NVL (143 GB), on-demand at $18.75/h, running since
+    15:27 UTC; setup took 39 s and the 88 GB of checkpoints 81 s. The interruptible Italy box (entry 105) is still
+    stopped with its restart queued.

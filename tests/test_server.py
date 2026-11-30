@@ -422,6 +422,24 @@ def test_no_cudnn_attention_reaches_the_run_configs(tmp_path: Path) -> None:
         assert json.loads(config.read_text(encoding='utf-8')).get('cudnn_attention') is expected
 
 
+def test_collection_bf16_reaches_the_run_configs_and_their_precision_record(tmp_path: Path) -> None:
+    """--collection-bf16 puts collection_autocast_dtype: bfloat16 in each run's config and the recorded precision
+    says so (DECISIONS 106); without the flag the config has no such key and records FP32 collection."""
+    for flag,expected in ((['--collection-bf16'],'bfloat16'),([],None)):
+        root = Path(os.path.relpath(tmp_path/str(expected)))
+        prepared_pair(root)
+        out = subprocess.run([sys.executable,'script/server/run_pair.py','--pair','qwen3_1p7b_to_0p6b','--scale','x30',
+                              '--stages','prepare','--gpu-memory-gb','180','--root',str(root),*flag],
+                             capture_output=True,text=True,timeout=120)
+        assert out.returncode == 0, out.stderr
+        config = json.loads((root/'qwen3_1p7b_to_0p6b'/'x30'/'configs'/'crpd_raw-alpha0p03-gamma0p05-all.json')
+                            .read_text(encoding='utf-8'))
+        assert config.get('collection_autocast_dtype') == expected
+        precision = config['pilot_assumptions']['precision']
+        assert ('collection and target scoring FP32' in precision) == (expected is None)
+        assert ('collection forwards under bf16 autocast' in precision) == (expected is not None)
+
+
 # lm-eval stand-in for benchmarks.py: records each run's GPU and times, writes four samples; STUB_HOLD
 # ('<task>|<model part>') keeps that run going until a third run has started, STUB_FAIL ('oom|<model part>' or
 # 'error|<model part>') makes those runs fail with a CUDA out-of-memory error or another error.

@@ -290,6 +290,57 @@ def test_cudnn_attention_validation() -> None:
         validate({**base,'cudnn_attention':'off'})
 
 
+def test_collection_autocast_runs_collection_in_bf16_with_its_own_caches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                         cudnn_attention_on: None) -> None:
+    """collection_autocast_dtype: bfloat16 runs every collection forward (rho and T+ generation, T+/T0/rho scoring)
+    under bf16 autocast with its own prefix and candidate caches; the default stays FP32 on its keys. bf16 forwards
+    take the cuDNN attention path, so cudnn_attention then separates the collection caches too (DECISIONS 106).
+    Training on those caches still starts from a zero margin: the step-1 loss is ln 2."""
+    import math
+    import chunkratio.pipeline as module
+    base = {**load_config('config/crpd/smoke.json'),'variant':'crpd_raw','shared_prefix_scoring':True,
+            'output':str(tmp_path/'run')}
+    seen = []
+    def recording_load(config: dict):
+        models,student,tokenizers,info = load_models(config)
+        for role,model in models.items():
+            model.register_forward_hook(lambda _m,_a,out,role=role: seen.append((role,out.logits.dtype)))
+        return models,student,tokenizers,info
+    monkeypatch.setattr(module,'load_models',recording_load)
+    caches = lambda: {p.name for p in (tmp_path/'run'/'cache').iterdir()}
+    stages = lambda names: sorted(name.split('-')[0] for name in names)
+    module.pipeline(base,'collect-candidates')
+    default = caches()
+    assert {role for role,_ in seen} == {'student_ref','teacher_plus','teacher_base'}
+    assert {dtype for _,dtype in seen} == {torch.float32}
+    seen.clear()
+    bf16 = {**base,'collection_autocast_dtype':'bfloat16'}
+    module.pipeline(bf16,'collect-candidates')
+    assert {role for role,_ in seen} == {'student_ref','teacher_plus','teacher_base'}
+    assert {dtype for _,dtype in seen} == {torch.bfloat16}
+    own = caches()-default
+    assert stages(own) == ['candidates','prefixes']
+    module.pipeline({**bf16,'cudnn_attention':False},'collect-candidates')
+    assert stages(caches()-default-own) == ['candidates','prefixes']
+    policy = module.pipeline({**bf16,'steps':1},'train-policy')
+    assert policy['history'][0]['loss'] == pytest.approx(math.log(2),abs=1e-6)
+
+
+def test_collection_autocast_validation() -> None:
+    """bf16 collection is a crpd_raw option, and only with a training rule that rescored rho itself (shared prefix
+    scoring or policy autocast): the cached rho scores are then bf16 and must not be compared with an FP32 student."""
+    from chunkratio.config import validate
+    raw = {**load_config('config/crpd/smoke.json'),'variant':'crpd_raw'}
+    validate({**raw,'collection_autocast_dtype':'bfloat16','shared_prefix_scoring':True})
+    validate({**raw,'collection_autocast_dtype':'bfloat16','policy_autocast_dtype':'bfloat16'})
+    with pytest.raises(ValueError,match='collection_autocast_dtype must be null or bfloat16'):
+        validate({**raw,'collection_autocast_dtype':'float16','shared_prefix_scoring':True})
+    with pytest.raises(ValueError,match='crpd_raw only'):
+        validate({**raw,'variant':'crpd_main','collection_autocast_dtype':'bfloat16','shared_prefix_scoring':True})
+    with pytest.raises(ValueError,match='shared_prefix_scoring or policy_autocast_dtype'):
+        validate({**raw,'collection_autocast_dtype':'bfloat16'})
+
+
 @pytest.mark.parametrize('autocast',[None,'bfloat16'])
 def test_shared_prefix_scoring_matches_default_end_to_end(tmp_path: Path, autocast: object) -> None:
     """shared_prefix_scoring (candidate scores, student and rho pair scores) reproduces the default run:

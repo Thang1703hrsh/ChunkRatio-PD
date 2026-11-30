@@ -131,6 +131,15 @@ def validate(cfg: dict[str,Any]) -> None:
         raise ValueError('warmup_ratio must be in [0,1)')
     if cfg.get('policy_autocast_dtype') not in (None,'bfloat16'):
         raise ValueError('policy_autocast_dtype must be null or bfloat16 (student forwards only)')
+    if cfg.get('collection_autocast_dtype') not in (None,'bfloat16'):
+        raise ValueError('collection_autocast_dtype must be null or bfloat16 (collection forwards only)')
+    if cfg.get('collection_autocast_dtype'):
+        if cfg['variant'] != 'crpd_raw':
+            raise ValueError('collection_autocast_dtype is implemented for crpd_raw only')
+        # The cached rho scores are then bf16 forwards: training must rescore rho itself (DECISIONS 51, 106).
+        if not (cfg.get('shared_prefix_scoring',False) or cfg.get('policy_autocast_dtype')):
+            raise ValueError('collection_autocast_dtype needs shared_prefix_scoring or policy_autocast_dtype, '
+                             'so that training rescored rho instead of reading the bf16 cache')
     if cfg.get('protocol_name') == 'narval':
         validate_narval(cfg)
     if not cfg.get('synthetic',False):

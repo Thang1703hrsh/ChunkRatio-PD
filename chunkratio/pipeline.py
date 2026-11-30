@@ -1,6 +1,7 @@
 """Staged orchestration and manifests for the fixed offline CRPD pipeline (§10)."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import importlib.metadata
@@ -93,6 +94,15 @@ def pair_diagnostics(trainer: ChunkRatioTrainer, pairs: list[dict[str,Any]], cfg
     return {key:float((metrics[key].double()*weights).sum()) for key in weighted}
 
 
+def collection_precision(cfg: dict[str,Any]) -> contextlib.AbstractContextManager:
+    """Opt-in `collection_autocast_dtype: bfloat16` (DECISIONS 106): the collection forwards (rho and T+ generation,
+    T+/T0/rho scoring) run under bf16 autocast. Weights stay FP32; logits are cast to FP32 before the softmax,
+    the log-softmax and the sums, as in the policy forwards. The default is FP32 throughout."""
+    if cfg.get('collection_autocast_dtype') == 'bfloat16':
+        return torch.autocast(torch.device(cfg['device']).type,dtype=torch.bfloat16)
+    return contextlib.nullcontext()
+
+
 def pipeline(cfg: dict[str,Any], until: str = 'evaluate') -> dict[str,Any]:
     """Execute requested stage and prerequisites, reusing compatible completed shards (§10)."""
     started = time.perf_counter()
@@ -153,6 +163,11 @@ def pipeline(cfg: dict[str,Any], until: str = 'evaluate') -> dict[str,Any]:
         common['sampler'] = 'gpu-inverse-cdf-fp64'
     # cudnn_attention stays out of these keys like batch grouping: FP32 collection does not take the cuDNN path
     # (scores bit-identical with it on and off, DECISIONS 104). The policy key carries the whole config.
+    # bf16 collection changes every collected score and draw, and its forwards do take the cuDNN path, so both
+    # settings enter the keys together, and only when bf16 collection is on (DECISIONS 106).
+    if cfg.get('collection_autocast_dtype'):
+        common['collection_forward'] = {'autocast':cfg['collection_autocast_dtype'],
+                                        'cudnn_attention':cfg.get('cudnn_attention',True)}
     length = 1 if cfg['variant'] == 'crpd_token' else cfg['chunk_length']
     dependencies = {**common,'schedule':length,'states_per_prompt':cfg.get('states_per_prompt')}
     def store(stage: str, metadata: dict[str,Any]) -> ShardStore:
@@ -173,7 +188,8 @@ def pipeline(cfg: dict[str,Any], until: str = 'evaluate') -> dict[str,Any]:
         raise ValueError('a collection_shard worker runs collect-prefixes, collect-candidates or collect-correction only')
     prefix_store = store('prefixes',dependencies)
     lap('setup')
-    states = collect_prefixes(prompts,models['student_ref'],cfg,eos,prefix_store)
+    with collection_precision(cfg):
+        states = collect_prefixes(prompts,models['student_ref'],cfg,eos,prefix_store)
     lap('collect_prefixes')
     if until == 'collect-prefixes':
         return {'states':len(states),'route':route}
@@ -184,7 +200,8 @@ def pipeline(cfg: dict[str,Any], until: str = 'evaluate') -> dict[str,Any]:
     if not cfg.get('score_end_token',True):
         candidate_deps['end_token'] = 'unscored'
     candidate_store = store('candidates',candidate_deps)
-    records = collect_candidates(states,models,cfg,eos,candidate_store)
+    with collection_precision(cfg):
+        records = collect_candidates(states,models,cfg,eos,candidate_store)
     lap('collect_candidates')
     if until == 'collect-candidates':
         return {'states':len(records),'skipped':sum(r['skipped'] for r in records),'route':route}

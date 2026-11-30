@@ -98,6 +98,11 @@ CPU per attention call in the bf16 training forwards there; with it off, a 128-p
 took 1.7 s instead of 21.7 s (DECISIONS 104). The flag does not touch FP32 collection, which never takes that path.
 It is part of the training cache key, so choose it before training starts and keep it for the whole run.
 
+`--collection-bf16` (also through `--run-pair-args`) runs the collection forwards under bf16 autocast instead of
+FP32: generation and the T+/T0/rho scoring. It is faster, and every collected score then carries bf16 rounding
+(about 0.13 on a chunk score of 45 for the 1B model, DECISIONS 104 and 106). It departs from the FP32 scoring rule,
+has its own cache keys, and should be combined with `--no-cudnn-attention`.
+
 Results for each pair:
 
 - Training and held-out: `output/server/<pair>/full/runs/<run>/seed0/` (`diagnostics.json`, `heldout.json`)

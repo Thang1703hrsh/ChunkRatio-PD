@@ -133,6 +133,9 @@ def main() -> int:
     parser.add_argument('--no-cudnn-attention',action='store_true',
                         help="PyTorch's own attention kernels instead of cuDNN's (12.5x faster bf16 training steps "
                              'measured on H200); FP32 collection is unaffected and keeps its cache')
+    parser.add_argument('--collection-bf16',action='store_true',
+                        help='Collection forwards (generation and T+/T0/rho scoring) under bf16 autocast instead of '
+                             'FP32; faster, scores carry bf16 rounding; has its own cache keys (crpd_raw)')
     parser.add_argument('--gpu-memory-gb',type=float,default=None,help='Per-GPU memory for the memory plan (default: nvidia-smi)')
     parser.add_argument('--trainings-per-gpu',type=int,default=None,help='Override the memory plan')
     parser.add_argument('--policy-tokens',type=int,default=None,help='policy_tokens_per_microbatch (8192 measured on A100)')
@@ -316,6 +319,13 @@ def main() -> int:
             # Resume checkpoints between the RM selections: an interrupted training loses at most this many steps
             # instead of everything since the last selection (DECISIONS 102). Not part of any cache key.
             cfg['resume_interval'] = args.resume_interval
+        if args.collection_bf16:
+            # User instruction of 30 November 2026 (DECISIONS 106); the recorded precision must say what ran.
+            cfg['collection_autocast_dtype'] = 'bfloat16'
+            cfg['pilot_assumptions'] = {**cfg['pilot_assumptions'],'precision':cfg['pilot_assumptions']['precision'].replace(
+                'collection and target scoring FP32',
+                'collection forwards under bf16 autocast (FP32 weights, FP32 softmax, log-softmax and sums); '
+                'target arithmetic FP32')}
         if args.no_cudnn_attention:
             # Only the bf16 policy forwards take the cuDNN path; part of the policy key (DECISIONS 104).
             cfg['cudnn_attention'] = False
