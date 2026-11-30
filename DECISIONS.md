@@ -739,3 +739,33 @@ distillation stage (`scripts/run_narval.py`); it has no SFT or teacher-DPO code 
     run, on the CPU smoke models), test_resume_interval_keeps_every_cache_key,
     test_resume_interval_reaches_the_run_configs. script/server/README.md: the setup now checks out
     `crpd-server-fixes` (the branch that holds DECISIONS 99-102; `crpd-hda-review` and `main` do not).
+103. **First rented-server session on vast.ai (user request, 30 November 2026): smoke and resume tests done, x10 sweep
+    interrupted. No full-scale training.** All times UTC, commit 054e6c1, `--pair-sources within`.
+    (a) Boxes, both interruptible: Czechia datacenter, 4 x H200 NVL (143 GB), started 09:15, stopped by the provider
+    after about 20 minutes (estimated from the billing) while the smoke runs were training; its restart stayed queued
+    ("Required resources are currently unavailable"). Italy, 4 x H200 (143 GB, Xeon 8480+, 112 cores), started 11:12,
+    stopped by the provider at about 12:48 with the sweep in training; restart queued. 90 GB of checkpoints (three
+    trios and the selection RM) downloaded without a Hugging Face token.
+    (b) Smoke (`--scale smoke --skip-verify`, one GPU per pair, at once): all three pairs exit 0 through collection,
+    training with RM selection and the held-out check. Wall 1,462 s (Qwen3 0.6B pair), 1,754 s (Llama), 1,868 s
+    (Qwen3-8B), about 12 minutes of each being downloads. Their scores are not results (10 steps, 16 prompts).
+    (c) Resume, by deliberate `vastai reboot instance` with the run started from /root/onstart.sh. Reboot 1 (11:55:39,
+    during collection): the run restarted at 11:55:48, skipped the smoke, both prepare jobs and the two finished Llama
+    shards, and restarted the four shards in flight (they had saved nothing yet, so resuming inside a shard was not
+    exercised). Reboot 2 (12:37:54, during training with `--resume-interval 25`): restarted at 12:38:07; Llama gamma
+    0.05 went from step 64 back to 51 and gamma 0.1 from 66 to 51; Qwen3-8B gamma 0.05 and 0.1 from 28 to 26. The
+    first replayed step has the same loss to every digit; later replayed steps differ by at most 7.7e-6 in loss.
+    Not shown: that this difference is GPU non-determinism (no uninterrupted run was repeated to compare).
+    (d) Measured at x10 on one H200 per job (640 train prompts, 64 select). Prepare with the weight check, Qwen3-8B:
+    10.3 min; Llama with `--skip-verify` (no token for the gated reference weights on the box): 1.1 min. Collection:
+    6 shards per pair, 5.8-7.6 min each, of which about 4 min is loading and fingerprinting the three FP32 models;
+    candidate phases summed over the shards, Llama 15.4 GPU-min (T+ generation 8.1, cross-state scoring 5.8, rho
+    generation 1.4; 1,229 states), Qwen3-8B 15.2 GPU-min (7.6, 5.6, 2.0; 1,173 states): about 1.44 GPU-seconds per
+    train prompt. Training: Llama about 16 s per 128-pair step, Qwen3-8B (1.7B student) about 21-26 s; a resume
+    checkpoint is 14 GB (Llama) or 20 GB (Qwen3-8B) and takes about 1-1.5 min to write. While four trainings ran,
+    GPU utilisation averaged 5%, 15%, 6% and 0% over 24 s, with 210-230% CPU per training process: training is
+    CPU-bound on this box. The cause is not identified (py-spy could not attach: ptrace is denied in the container).
+    (e) Not done: no sweep training finished (Llama near step 60 of 150 and Qwen3-8B near step 35 when the box was
+    taken; gamma 0.03 and 0.02 not started), so there is no held-out result and no gamma choice; the rho/NARVAL
+    benchmark job of the 0.6B pair, started at 12:46:35, did not finish; the Llama weight check. Neither box's
+    files have been copied back: they are on the stopped instances.
