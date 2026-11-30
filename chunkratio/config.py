@@ -68,6 +68,8 @@ def validate(cfg: dict[str,Any]) -> None:
         raise ValueError('batch_candidate_scoring must be a boolean')
     if not isinstance(cfg.get('gpu_sampling',False),bool):
         raise ValueError('gpu_sampling must be a boolean')
+    if not isinstance(cfg.get('cudnn_attention',True),bool):
+        raise ValueError('cudnn_attention must be a boolean')
     if not isinstance(cfg.get('shared_prefix_scoring',False),bool):
         raise ValueError('shared_prefix_scoring must be a boolean')
     if not isinstance(cfg.get('release_teachers',False),bool):

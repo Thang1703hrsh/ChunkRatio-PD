@@ -21,7 +21,7 @@ from .cost import ForwardMeter
 from .diagnostics import correction_audit
 from .evaluation import reward_selector
 from .math import diagnostics, routing
-from .models import load_models
+from .models import attention_backend, load_models
 from .sampling import generate, stream
 from .scoring import fingerprint, length_groups, score_batch
 from .targets import build_targets
@@ -104,6 +104,7 @@ def pipeline(cfg: dict[str,Any], until: str = 'evaluate') -> dict[str,Any]:
         now = time.perf_counter()
         stage_seconds[name] = stage_seconds.get(name,0.)+now-clock[0]
         clock[0] = now
+    attention_backend(cfg)
     models,student,tokenizers,info = load_models(cfg)
     lap('load_models')
     meter = ForwardMeter({**models,'student':student})
@@ -150,6 +151,8 @@ def pipeline(cfg: dict[str,Any], until: str = 'evaluate') -> dict[str,Any]:
     # the keys only when set, so default runs keep their stage keys; batch grouping never enters them.
     if cfg.get('gpu_sampling',False):
         common['sampler'] = 'gpu-inverse-cdf-fp64'
+    # cudnn_attention stays out of these keys like batch grouping: FP32 collection does not take the cuDNN path
+    # (scores bit-identical with it on and off, DECISIONS 104). The policy key carries the whole config.
     length = 1 if cfg['variant'] == 'crpd_token' else cfg['chunk_length']
     dependencies = {**common,'schedule':length,'states_per_prompt':cfg.get('states_per_prompt')}
     def store(stage: str, metadata: dict[str,Any]) -> ShardStore:

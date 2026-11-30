@@ -250,6 +250,46 @@ def test_sampler_choice_is_part_of_every_collection_key(tmp_path: Path) -> None:
     assert responses[both[0]] != responses[both[1]]
 
 
+@pytest.fixture
+def cudnn_attention_on():
+    """PyTorch's process-wide cuDNN attention flag, on for the test and restored after it."""
+    before = torch.backends.cuda.cudnn_sdp_enabled()
+    torch.backends.cuda.enable_cudnn_sdp(True)
+    yield
+    torch.backends.cuda.enable_cudnn_sdp(before)
+
+
+def test_cudnn_attention_off_is_set_before_loading_and_keys_only_the_policy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                            cudnn_attention_on: None) -> None:
+    """cudnn_attention: false switches PyTorch's cuDNN attention path off before any model is loaded; without the
+    key PyTorch's flag is untouched. Only the bf16 policy forwards take that path (FP32 scores were bit-identical
+    either way, DECISIONS 104), so the collection and target caches are shared and the policy has its own."""
+    import chunkratio.pipeline as module
+    cfg = {**load_config('config/crpd/smoke.json'),'output':str(tmp_path/'run')}
+    caches = lambda: {p.name for p in (tmp_path/'run'/'cache').iterdir()}
+    at_load = []
+    def recording_load(config: dict):
+        at_load.append(torch.backends.cuda.cudnn_sdp_enabled())
+        return load_models(config)
+    monkeypatch.setattr(module,'load_models',recording_load)
+    module.pipeline(cfg,'train-policy')
+    default = caches()
+    assert torch.backends.cuda.cudnn_sdp_enabled()
+    module.pipeline({**cfg,'cudnn_attention':False},'train-policy')
+    assert at_load == [True,False]
+    added = caches()-default
+    assert len(added) == 1 and next(iter(added)).startswith('policy-')
+
+
+def test_cudnn_attention_validation() -> None:
+    """cudnn_attention is a boolean switch; anything else fails closed."""
+    from chunkratio.config import validate
+    base = load_config('config/crpd/smoke.json')
+    validate({**base,'cudnn_attention':False})
+    with pytest.raises(ValueError,match='cudnn_attention must be a boolean'):
+        validate({**base,'cudnn_attention':'off'})
+
+
 @pytest.mark.parametrize('autocast',[None,'bfloat16'])
 def test_shared_prefix_scoring_matches_default_end_to_end(tmp_path: Path, autocast: object) -> None:
     """shared_prefix_scoring (candidate scores, student and rho pair scores) reproduces the default run:

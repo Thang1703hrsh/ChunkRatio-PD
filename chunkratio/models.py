@@ -12,6 +12,17 @@ from .scoring import freeze, preflight
 from .tiny import TinyLM, TinyTokenizer
 
 
+def attention_backend(cfg: dict[str,Any]) -> None:
+    """Opt-in `cudnn_attention: false`: PyTorch's own attention kernels instead of cuDNN's, for the whole process.
+
+    Call before any forward. Absent or true leaves PyTorch's choice untouched. Measured on H200 with PyTorch 2.11
+    (DECISIONS 104): only bf16 forwards take the cuDNN path, at about 37 ms of CPU per attention call when the
+    shapes are new, which made a policy step 12.5x slower.
+    """
+    if cfg.get('cudnn_attention',True) is False:
+        torch.backends.cuda.enable_cudnn_sdp(False)
+
+
 def load_models(cfg: dict[str,Any]) -> tuple[dict[str,nn.Module],nn.Module,list[Any],dict[str,Any]]:
     """Four model roles with identical tokenization and frozen initialization (§2)."""
     # Synthetic runs with explicit local paths (narval-tiny) load real HF classes.

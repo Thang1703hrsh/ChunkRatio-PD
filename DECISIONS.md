@@ -769,3 +769,42 @@ distillation stage (`scripts/run_narval.py`); it has no SFT or teacher-DPO code 
     taken; gamma 0.03 and 0.02 not started), so there is no held-out result and no gamma choice; the rho/NARVAL
     benchmark job of the 0.6B pair, started at 12:46:35, did not finish; the Llama weight check. Neither box's
     files have been copied back: they are on the stopped instances.
+
+104. **Opt-in `cudnn_attention: false` (`run_pair.py --no-cudnn-attention`): the cause of the CPU-bound training of
+    entry 103, measured on the Italy box (4 x H200, PyTorch 2.11.0+cu128, cuDNN 9.19, transformers 4.52.4), 30
+    November 2026. No full-scale training.** The box came back at 14:00 UTC and the sweep resumed by itself (Llama
+    from step 50, Qwen3-8B from step 25).
+    (a) Measurement. A script beside the sweep (GPU 2, shared with one sweep training) loaded only rho and the
+    student of the Llama pair and ran the trainer's own `sample`, `microbatches` and `batch_loss` on the sweep's
+    targets (2,425 pairs, batch 128, 6 microbatches of 3-55 rows, bf16 autocast, shared prefix scoring), writing
+    nothing into the sweep. Step: 23.5, 19.2, 22.4 s (student forward 7.3 s, rho forward 6.9 s, backward 7.5 s,
+    sampling and optimizer under 0.05 s). The PyTorch profiler on one step (23.9 s): `aten::_cudnn_attention_forward`
+    384 calls, 14.4 s of CPU (37.7 ms each); `aten::_cudnn_attention_backward` 192 calls, 7.2 s (37.8 ms each);
+    all CUDA kernels together 1.75 s. With `torch.backends.cuda.enable_cudnn_sdp(False)` the same steps took 1.74,
+    1.75, 1.73 s: 12.5x less.
+    (b) Which forwards. 256 pairs of the same targets scored by rho with the flag on and off: in FP32 the scores are
+    identical to the last bit and take the same time (4.4-4.8 s), so FP32 forwards do not take the cuDNN path
+    (collection, target scoring, RM selection and the held-out check are FP32). Under bf16 autocast the first cuDNN
+    pass took 11.0 s and its repeat on the same shapes 0.76 s (0.74-0.78 s without cuDNN), so the cost comes with
+    shapes not seen before; training microbatches change shape every step. Not checked: why PyTorch recompiles, and
+    whether its undocumented `TORCH_CUDNN_SDPA_*` environment switches avoid it.
+    (c) Numbers change at bf16 rounding only. On those 512 chunk scores (mean magnitude 45.45) the two bf16 paths
+    differ by 0.167 on average (largest 0.76). Against FP32 the cuDNN path differs by 0.140 on average (largest
+    0.83) and PyTorch's own kernels by 0.131 (largest 0.56): the replacement is not further from FP32. Student and
+    rho still share one pass type, so the margin starts at exactly zero (step-1 loss 0.693147 with either path).
+    (d) Change. `chunkratio.models.attention_backend(cfg)` switches the cuDNN path off for the process when the
+    config says `cudnn_attention: false`; `pipeline()` calls it before loading a model; absent or true leaves
+    PyTorch untouched, so existing runs are unchanged. Validated as a boolean. `run_pair.py --no-cudnn-attention`
+    writes it into the run configs (through `run_all.py --run-pair-args`). It is part of the policy key (the whole
+    config is) and of no collection or target key, like batch grouping, because FP32 collection does not take the
+    path. Limitation: a collection in reduced precision would take it and would share its cache across the flag.
+    Editing `chunkratio/` changes the source hash of the collection keys (entry 87), so the box's x10 collection is
+    redone once after this commit. Tests: 3 new; suite 197 passed, 3 failed (the missing `tbpo-baseline` ref, as
+    before), 1 skipped.
+    (e) Consequences. The sweep trainings of entry 103 (cuDNN path, Llama at step 100 and Qwen3-8B at step 57 of 150
+    at 14:21) are dropped and all four gammas of both pairs restart with the flag, so the sweep is under one
+    setting, the one a full run would use. `--resume-interval 25` is dropped for the sweep: a 14-20 GB checkpoint
+    takes longer to write than 25 fast steps take to run; the README now suggests 400 for a full run. The 16-26 s
+    per step of entry 103 and every training-time estimate built on it are superseded. Not done: the lm-eval
+    benchmark environment (its precision and attention path were not measured); the same measurement for the Qwen3
+    pairs (the sweep's own step times will show it).

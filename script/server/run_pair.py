@@ -130,6 +130,9 @@ def main() -> int:
     parser.add_argument('--resume-interval',type=int,default=None,
                         help='Steps between resume checkpoints written between selections (interruptible servers); '
                              'changes no result')
+    parser.add_argument('--no-cudnn-attention',action='store_true',
+                        help="PyTorch's own attention kernels instead of cuDNN's (12.5x faster bf16 training steps "
+                             'measured on H200); FP32 collection is unaffected and keeps its cache')
     parser.add_argument('--gpu-memory-gb',type=float,default=None,help='Per-GPU memory for the memory plan (default: nvidia-smi)')
     parser.add_argument('--trainings-per-gpu',type=int,default=None,help='Override the memory plan')
     parser.add_argument('--policy-tokens',type=int,default=None,help='policy_tokens_per_microbatch (8192 measured on A100)')
@@ -313,6 +316,9 @@ def main() -> int:
             # Resume checkpoints between the RM selections: an interrupted training loses at most this many steps
             # instead of everything since the last selection (DECISIONS 102). Not part of any cache key.
             cfg['resume_interval'] = args.resume_interval
+        if args.no_cudnn_attention:
+            # Only the bf16 policy forwards take the cuDNN path; part of the policy key (DECISIONS 104).
+            cfg['cudnn_attention'] = False
         if not args.dry_run:
             validate(cfg)
         return cfg
