@@ -92,7 +92,8 @@ interruption costs at most 400 steps. The setting changes no result and may diff
 is 14-20 GB for the 8B pairs and took 1-1.5 minutes to write on the rented H200 box, so keep them minutes apart.
 
 On H100, H200 or B200 GPUs with PyTorch 2.11, add `--no-cudnn-attention` to `--run-pair-args` (for example
-`--run-pair-args "--resume-interval 400 --no-cudnn-attention"`). PyTorch's cuDNN attention path cost about 37 ms of
+`--run-pair-args "--resume-interval 400 --no-cudnn-attention"`; a single flag needs the form
+`--run-pair-args=--no-cudnn-attention`). PyTorch's cuDNN attention path cost about 37 ms of
 CPU per attention call in the bf16 training forwards there; with it off, a 128-pair training step of the Llama pair
 took 1.7 s instead of 21.7 s (DECISIONS 104). The flag does not touch FP32 collection, which never takes that path.
 It is part of the training cache key, so choose it before training starts and keep it for the whole run.
