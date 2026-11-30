@@ -54,6 +54,18 @@ def test_run_pair_dry_run_plans_every_stage(pair: str) -> None:
     assert 'GPU 2:' in out and not Path('output/dry-run-test').exists()
 
 
+@pytest.mark.skipif(sys.platform == 'win32',reason='Windows uses script/server/run_pair.ps1')
+def test_linux_launcher_runs_directly_from_any_folder(tmp_path: Path) -> None:
+    """The guides run script/server/run_pair.sh itself (not `bash run_pair.sh`), so it must be executable; from
+    another folder it still finds run_pair.py and hands its arguments on (DECISIONS 100)."""
+    launcher = Path('script/server/run_pair.sh').resolve()
+    out = subprocess.run(['bash','-c','"$0" "$@"',str(launcher),'--pair','qwen3_1p7b_to_0p6b','--scale','x10','--gpus','0',
+                          '--dry-run','--root','output/dry-run-test'],cwd=tmp_path,capture_output=True,text=True,
+                         env={**os.environ,'PYTHON':sys.executable},timeout=120)
+    assert out.returncode == 0, out.stderr
+    assert 'pair qwen3_1p7b_to_0p6b, scale x10' in out.stdout and not Path('output/dry-run-test').exists()
+
+
 def test_memory_plan_scales_with_gpu_memory() -> None:
     """An A100-80GB gets the measured 0.6B settings; a 180 GB GPU gets larger collection budgets and two training
     processes for the small pairs; FP32 8B teachers that do not fit fail clearly (DECISIONS 94)."""
@@ -289,6 +301,32 @@ def test_scheduler_does_not_retry_failures_that_only_mention_memory(tmp_path: Pa
     states = {j.name:j.state for j in jobs}
     assert not ok and states['small/train/g'] == 'failed' and states['small/heldout/g'] == 'cancelled'
     assert sum(1 for e,n,g,t in record if e == 'start' and n == 'small/train/g') == 1
+
+
+def test_scheduler_fails_a_job_that_cannot_start(tmp_path: Path) -> None:
+    """A job whose program does not exist (a wrong --eval-python: subprocess.run raises, no exit status) is a failed
+    job, not one that runs for ever: its GPU units come back, its pair's later jobs are cancelled, the other pair
+    finishes and the scheduler returns (DECISIONS 100)."""
+    import threading
+    sys.path.insert(0,'script/server')
+    from run_all import Scheduler
+    durations = {'prep':.01,'collect':.01,'train':.02,'heldout':.01}
+    record = []
+    jobs = scheduler_jobs(tmp_path,durations)
+    others = fake_execute(durations,record)
+    def execute(command,gpu,logfile):
+        if command[0] == 'small/train/g':
+            return subprocess.run([str(tmp_path/'no-such-python'),'job.py']).returncode
+        return others(command,gpu,logfile)
+    scheduler = Scheduler(jobs,['0','1'],execute,poll=.002)
+    result = []
+    runner = threading.Thread(target=lambda: result.append(scheduler.run()),daemon=True)
+    runner.start()
+    runner.join(20)
+    states = {j.name:j.state for j in jobs}
+    assert result == [False], f'the scheduler did not return: {states}'
+    assert states['small/train/g'] == 'failed' and states['small/heldout/g'] == 'cancelled'
+    assert states['big/heldout/g'] == 'done' and scheduler.free == {'0':2,'1':2}
 
 
 def test_parallel_starts_each_job_on_a_free_slot(monkeypatch: pytest.MonkeyPatch) -> None:

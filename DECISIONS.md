@@ -699,3 +699,23 @@ distillation stage (`scripts/run_narval.py`); it has no SFT or teacher-DPO code 
     (now on the exit status), test_run_pair_exit_status_tells_oom_from_other_failures,
     test_benchmarks_exit_status_tells_oom_from_other_failures, test_parallel_starts_each_job_on_a_free_slot,
     test_benchmarks_start_each_run_on_a_free_gpu, test_x30_prepares_its_subset_after_x10.
+
+## Second review of the server launcher (user requests, 30 November 2026)
+
+100. **A job that cannot start; executable Linux launcher; push (no result changes).** (a) run_all.py runs each job
+    in a thread that calls `execute`. When the job could not be started (subprocess.run raises for a wrong
+    `--eval-python`, or the job's log cannot be opened) the thread ended with the job still `running` and its GPU
+    units taken: the scheduler never returned, and a GPU that lost one of its two units could no longer take a
+    collection shard or a whole-GPU training. The exception is now caught and the job fails like any other (logged
+    as `could not start: <error>`, its units returned, only its pair's later jobs cancelled). (b)
+    `script/server/run_pair.sh` was stored with mode 100644, so the guides' `script/server/run_pair.sh ...` answered
+    "Permission denied" in a fresh Linux clone; it is now 100755. (c) Conflict with CLAUDE.md ("Never push"): the
+    user asked for a push of this branch, and an explicit user instruction takes precedence. Scope: branch
+    `crpd-server-fixes` only (DECISIONS 99 and 100), no force, `main` and `crpd-hda-review` left as they are, no
+    history rewritten. Status at this commit: **Not done.** origin refused the push (HTTP 403): the GitHub account
+    stored on this machine has no write access to the repository. (d) Found and not changed: the ref
+    `tbpo-baseline` exists neither locally nor on origin, so test_baseline_sources_unchanged,
+    test_training_dispatch_is_additive and test_tbpo_q_a_tiny_forward_equivalence fail in every clone (the rest of
+    the suite passes); the gamma 0.1 `within` held-out figures quoted in script/server/README.md have no record in
+    DECISIONS.md, REPORT.md or reports/. Tests: test_scheduler_fails_a_job_that_cannot_start,
+    test_linux_launcher_runs_directly_from_any_folder.

@@ -14,7 +14,7 @@ A GPU has two units: collection takes a whole GPU (it is compute-bound), a train
 held-out and benchmark jobs one. When a GPU frees, the highest-priority ready job that fits starts:
 train > heldout > collect > bench > bench-base, then pair order (put the pair with the longest training first).
 A job that shared a GPU and ran out of memory (exit status OOM_EXIT of run_pair.py or benchmarks.py; DECISIONS 99)
-is retried once on a whole GPU. A failed job stops only its own
+is retried once on a whole GPU. A failed job, or one that could not be started (DECISIONS 100), stops only its own
 pair's later jobs. Finished jobs are marked in <root>/<pair>/<scale>/schedule/, so rerunning the same command
 skips them (each run_pair stage also resumes on its own); --fresh ignores the marks.
 
@@ -105,7 +105,12 @@ class Scheduler:
         log(f"start {job.name}"+(f' on GPU {gpu} ({job.units}/{UNITS})' if gpu is not None else ' (CPU)'))
         def body() -> None:
             began = time.time()
-            status = self.execute(job.command(gpu),gpu,job.log)
+            # A job that cannot be started (a wrong --eval-python, an unwritable log) raises instead of returning a
+            # status: it is a failed job, or it would count as running for ever and keep its GPU units (DECISIONS 100).
+            try:
+                status,error = self.execute(job.command(gpu),gpu,job.log),None
+            except Exception as raised:
+                status,error = None,f'{type(raised).__name__}: {raised}'
             with self.lock:
                 if gpu is None:
                     self.cpu_busy = False
@@ -126,7 +131,8 @@ class Scheduler:
                 else:
                     job.state = 'failed'
                     self.events.append(('failed',job.name,gpu))
-                    log(f'FAILED {job.name} (exit {status}); see {job.log}')
+                    log(f'FAILED {job.name} (could not start: {error})' if error else
+                        f'FAILED {job.name} (exit {status}); see {job.log}')
         threading.Thread(target=body,daemon=True).start()
 
     def run(self) -> bool:
