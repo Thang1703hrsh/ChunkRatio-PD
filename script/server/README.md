@@ -16,7 +16,7 @@ Run every command from the repository root, on Linux.
 ```bash
 git clone https://github.com/Thang1703hrsh/ChunkRatio-PD.git
 cd ChunkRatio-PD
-git checkout crpd-hda-review      # run from a git clone: provenance records the commit
+git checkout crpd-server-fixes    # run from a git clone: provenance records the commit
 
 # Training environment (B200 needs a CUDA 12.8 build of PyTorch)
 python -m venv .venv && . .venv/bin/activate
@@ -85,6 +85,10 @@ estimated stage times scaled from A100 runs, not from B200 measurements.
 
 If the run stops, rerun the same command. Finished jobs are marked in `output/server/<pair>/full/schedule/` and are
 skipped, and every stage resumes from what it saved. A failed job stops only the later jobs of its own pair.
+
+On a server that can be interrupted (spot or interruptible rental), add `--run-pair-args "--resume-interval 100"`.
+Training then also saves a resume checkpoint every 100 steps, not only at its 3 checkpoint selections, so an
+interruption costs at most 100 steps. The setting changes no result and may differ between reruns.
 
 Results for each pair:
 

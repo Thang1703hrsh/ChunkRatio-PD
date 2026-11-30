@@ -394,6 +394,20 @@ def test_x30_prepares_its_subset_after_x10(tmp_path: Path) -> None:
     assert (data/'ultrafeedback_train_x10.jsonl').read_text(encoding='utf-8') == 'x10\n'
 
 
+def test_resume_interval_reaches_the_run_configs(tmp_path: Path) -> None:
+    """--resume-interval puts resume_interval in each run's config, so training writes resume checkpoints between
+    selections (DECISIONS 102); without the flag the configs do not carry the key."""
+    for flag,expected in ((['--resume-interval','100'],100),([],None)):
+        root = Path(os.path.relpath(tmp_path/str(expected)))
+        prepared_pair(root)
+        out = subprocess.run([sys.executable,'script/server/run_pair.py','--pair','qwen3_1p7b_to_0p6b','--scale','x30',
+                              '--stages','prepare','--gpu-memory-gb','180','--root',str(root),*flag],
+                             capture_output=True,text=True,timeout=120)
+        assert out.returncode == 0, out.stderr
+        config = root/'qwen3_1p7b_to_0p6b'/'x30'/'configs'/'crpd_raw-alpha0p03-gamma0p05-all.json'
+        assert json.loads(config.read_text(encoding='utf-8')).get('resume_interval') == expected
+
+
 # lm-eval stand-in for benchmarks.py: records each run's GPU and times, writes four samples; STUB_HOLD
 # ('<task>|<model part>') keeps that run going until a third run has started, STUB_FAIL ('oom|<model part>' or
 # 'error|<model part>') makes those runs fail with a CUDA out-of-memory error or another error.

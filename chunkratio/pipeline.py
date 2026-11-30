@@ -245,7 +245,7 @@ def pipeline(cfg: dict[str,Any], until: str = 'evaluate') -> dict[str,Any]:
     selector,selection_cost = (None,{}) if cfg.get('synthetic',False) else reward_selector(cfg,prompts,tokenizers[2])
     trainer = ChunkRatioTrainer(student,models['student_ref'],targets,prompts,cfg,eos,selector)
     policy_deps = {'code_revision':revision,'targets':digest(targets),
-                   'config':{k:v for k,v in cfg.items() if k not in ('output','steps')}}
+                   'config':{k:v for k,v in cfg.items() if k not in ('output','steps','resume_interval')}}
     policy_path = cache/stage_key('policy',policy_deps)/'resume.pt'
     lap('setup')
     policy = trainer.train(policy_path)

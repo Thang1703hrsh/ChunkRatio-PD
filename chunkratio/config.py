@@ -120,6 +120,9 @@ def validate(cfg: dict[str,Any]) -> None:
         raise ValueError('exponential audit needs replicated independent estimates')
     if not isinstance(cfg.get('selection_interval',1),int) or cfg.get('selection_interval',1) <= 0:
         raise ValueError('selection_interval must be positive integer')
+    if cfg.get('resume_interval') is not None and (not isinstance(cfg['resume_interval'],int) or
+                                                   isinstance(cfg['resume_interval'],bool) or cfg['resume_interval'] <= 0):
+        raise ValueError('resume_interval must be a positive integer (steps between resume checkpoints) or absent')
     if cfg.get('lr_schedule','constant') not in ('constant','cosine'):
         raise ValueError('lr_schedule must be constant or cosine')
     if not 0 <= cfg.get('warmup_ratio',0) < 1:

@@ -722,3 +722,20 @@ distillation stage (`scripts/run_narval.py`); it has no SFT or teacher-DPO code 
 101. **Push done (30 November 2026).** After the user obtained write access, `crpd-server-fixes` (6db497c: DECISIONS 99
     and 100) was pushed to origin as a new branch, with no force; `main` and `crpd-hda-review` stay at e0a0803. This
     replaces the "Not done" status of 100 (c).
+
+## Rented server run (user requests, 30 November 2026)
+
+102. **Resume checkpoints between selections (user request: train properly on an interruptible rented server and
+    resume when needed; no result changes).** Training wrote its resume checkpoint only at each RM selection. A
+    full-data run has 3 selections, so an interrupted training lost up to a third of its steps. Opt-in
+    `resume_interval` (steps): the same checkpoint (student, optimizer, scheduler, step, sampler and RNG states, best
+    state, history) is also written every that many steps, with no selection. It is not part of the checkpoint
+    identity or of the policy cache key, so it can be added, changed or dropped between reruns; it enters no
+    collection or target key. Launcher: `run_pair.py --resume-interval N` (for `run_all.py`:
+    `--run-pair-args "--resume-interval N"`). Each write serialises the student, its Adam states and the best state
+    (about four times the student's FP32 weights) in host memory before the atomic rename. Tests:
+    test_resume_interval_saves_between_selections, test_training_interrupted_between_selections_resumes_to_the_same_student
+    (a run stopped between two selections ends with the student, history and selection score of an uninterrupted
+    run, on the CPU smoke models), test_resume_interval_keeps_every_cache_key,
+    test_resume_interval_reaches_the_run_configs. script/server/README.md: the setup now checks out
+    `crpd-server-fixes` (the branch that holds DECISIONS 99-102; `crpd-hda-review` and `main` do not).

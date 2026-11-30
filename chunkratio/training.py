@@ -187,7 +187,9 @@ class ChunkRatioTrainer:
         scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer,lr_multiplier(cfg))
         # The step count may grow on resume only when the learning-rate schedule ignores it: warmup and
         # cosine are functions of cfg['steps'], so for them the budget is part of the identity.
-        payload = {'targets':self.targets,'config':{k:v for k,v in cfg.items() if k not in ('steps','output')}}
+        # resume_interval only says how often the resume checkpoint is written (DECISIONS 102), so it is not identity.
+        payload = {'targets':self.targets,
+                   'config':{k:v for k,v in cfg.items() if k not in ('steps','output','resume_interval')}}
         if cfg.get('lr_schedule','constant') != 'constant' or cfg.get('warmup_ratio',0.):
             payload['schedule_steps'] = cfg['steps']
         identity = digest(payload)
@@ -210,6 +212,14 @@ class ChunkRatioTrainer:
             self.history = saved['history']
         frozen_hash = fingerprint(self.rho)
         interval = cfg.get('selection_interval',1)
+        resume = cfg.get('resume_interval')
+        def checkpoint(step: int) -> None:
+            """Everything a rerun needs to continue after `step` exactly as this run would."""
+            save_tensor(path,{'identity':identity,'student':self.student.state_dict(),
+                              'optimizer':optimizer.state_dict(),'scheduler':scheduler.state_dict(),
+                              'step':step,'sampler_state':self.rng.getstate(),'torch_rng':torch.get_rng_state(),
+                              'cuda_rng':torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+                              'best':best,'best_state':best_state,'history':self.history})
         if cfg.get('selection_fallback_to_reference') and not cfg.get('selection_baseline'):
             raise ValueError('selection_fallback_to_reference needs selection_baseline (rho must be scored)')
         if cfg.get('selection_baseline') and start == 0 and self.selector is not None:
@@ -243,8 +253,11 @@ class ChunkRatioTrainer:
             scheduler.step()
             # Selection and resume checkpoints share one cadence and always include the last step;
             # an interrupted run replays from the last checkpoint with its saved sampler/RNG state.
+            # Opt-in resume_interval adds resume checkpoints between selections, with no selection (DECISIONS 102).
             if (step+1) % interval and step+1 != cfg['steps']:
                 self.history.append({'step':step+1,'loss':loss_total,'selection_score':None,**diag})
+                if resume and (step+1) % resume == 0:
+                    checkpoint(step+1)
                 continue
             prompts = None
             if self.selector is not None:
@@ -258,11 +271,7 @@ class ChunkRatioTrainer:
                 best_state = {k:v.detach().cpu().clone() for k,v in self.student.state_dict().items()}
             self.history.append({'step':step+1,'loss':loss_total,'selection_score':score,
                                  'selection_prompt_scores':prompts,**diag})
-            save_tensor(path,{'identity':identity,'student':self.student.state_dict(),
-                              'optimizer':optimizer.state_dict(),'scheduler':scheduler.state_dict(),
-                              'step':step+1,'sampler_state':self.rng.getstate(),'torch_rng':torch.get_rng_state(),
-                              'cuda_rng':torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
-                              'best':best,'best_state':best_state,'history':self.history})
+            checkpoint(step+1)
         assert fingerprint(self.rho) == frozen_hash
         assert all(p.grad is None for p in self.rho.parameters())
         assert best_state is not None

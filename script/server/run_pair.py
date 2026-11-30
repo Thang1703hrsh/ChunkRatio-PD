@@ -127,6 +127,9 @@ def main() -> int:
     parser.add_argument('--selection-interval',type=int,default=None)
     parser.add_argument('--passes',type=float,default=1.0,help='full scale: passes over the training pairs')
     parser.add_argument('--selections',type=int,default=3,help='full scale: RM selections over the run')
+    parser.add_argument('--resume-interval',type=int,default=None,
+                        help='Steps between resume checkpoints written between selections (interruptible servers); '
+                             'changes no result')
     parser.add_argument('--gpu-memory-gb',type=float,default=None,help='Per-GPU memory for the memory plan (default: nvidia-smi)')
     parser.add_argument('--trainings-per-gpu',type=int,default=None,help='Override the memory plan')
     parser.add_argument('--policy-tokens',type=int,default=None,help='policy_tokens_per_microbatch (8192 measured on A100)')
@@ -306,6 +309,10 @@ def main() -> int:
                             selection_interval=interval or steps or 1,protocol=protocol,speed=speed,
                             collection_splits=splits,evidence=evidence)
         cfg.update(extra)
+        if args.resume_interval:
+            # Resume checkpoints between the RM selections: an interrupted training loses at most this many steps
+            # instead of everything since the last selection (DECISIONS 102). Not part of any cache key.
+            cfg['resume_interval'] = args.resume_interval
         if not args.dry_run:
             validate(cfg)
         return cfg

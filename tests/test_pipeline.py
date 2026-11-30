@@ -158,6 +158,79 @@ def test_selection_and_checkpoint_cadence(tmp_path: Path, monkeypatch: pytest.Mo
         validate({**unresolved,'synthetic':False})
 
 
+def tiny_trainer(cfg: dict, selector) -> tuple[ChunkRatioTrainer,torch.nn.Module]:
+    """A fresh smoke student with the one-state targets of test_selection_and_checkpoint_cadence."""
+    models,student,_,info = load_models(cfg)
+    state = {'id':'state','prefix_ids':[1],'prompt_id':'p','split':'train','n':0}
+    candidates = [{'id':str(i),'tokens':[i+2],'terminal':False,'logp_teacher_plus':-.3*i,
+                   'logp_teacher_base':-.4,'logp_student_ref':-.5} for i in range(2)]
+    targets = build_targets([{'state':state,'candidates':candidates,'skipped':False}],None,models,cfg,
+                            info['eos'],'exact_zero_residual')
+    for pair in targets['pairs']:
+        for side in ('c','d'):
+            pair[side]['logp_student_ref'] = score_batch(models['student_ref'],[[1]],[pair[side]['tokens']],info['eos']).item()
+    return ChunkRatioTrainer(student,models['student_ref'],targets,[],cfg,info['eos'],selector=selector),student
+
+
+def test_resume_interval_saves_between_selections(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Opt-in resume_interval writes resume checkpoints between RM selections and runs no selection for them
+    (DECISIONS 102)."""
+    import chunkratio.training as training
+    cfg = {**load_config('config/crpd/smoke.json'),'steps':5,'selection_interval':4,'resume_interval':1}
+    calls, saves = [],[]
+    original = training.save_tensor
+    monkeypatch.setattr(training,'save_tensor',lambda path,payload:(saves.append(payload['step']),original(path,payload)))
+    trainer,_ = tiny_trainer(cfg,lambda model:calls.append(1) or -len(calls))
+    result = trainer.train(tmp_path/'policy.pt')
+    assert saves == [1,2,3,4,5] and len(calls) == 2
+    assert [h['selection_score'] is not None for h in result['history']] == [False,False,False,True,True]
+    from chunkratio.config import validate
+    with pytest.raises(ValueError,match='resume_interval'):
+        validate({**cfg,'resume_interval':0})
+
+
+def test_training_interrupted_between_selections_resumes_to_the_same_student(tmp_path: Path) -> None:
+    """A run stopped between two selections continues from its last resume checkpoint and ends with the student,
+    history and selection score of an uninterrupted run. resume_interval is not part of the checkpoint identity:
+    the rerun here leaves it out (DECISIONS 102)."""
+    base = {**load_config('config/crpd/smoke.json'),'steps':6,'selection_interval':6}
+    selector = lambda model: -sum(p.detach().double().abs().sum().item() for p in model.parameters())
+    whole,student = tiny_trainer({**base,'resume_interval':2},selector)
+    expected = whole.train(tmp_path/'whole.pt')
+    reference = {k:v.clone() for k,v in student.state_dict().items()}
+
+    broken,_ = tiny_trainer({**base,'resume_interval':2},selector)
+    sample,count = broken.sample,[0]
+    def interrupted() -> list:
+        count[0] += 1
+        if count[0] == 4:  # steps 1-3 are done; the last resume checkpoint is step 2
+            raise KeyboardInterrupt('instance interrupted')
+        return sample()
+    broken.sample = interrupted
+    with pytest.raises(KeyboardInterrupt):
+        broken.train(tmp_path/'run.pt')
+    assert (tmp_path/'run.pt').exists(), 'no resume checkpoint between selections'
+    assert torch.load(tmp_path/'run.pt',weights_only=True)['step'] == 2
+
+    resumed,student = tiny_trainer(base,selector)
+    result = resumed.train(tmp_path/'run.pt')
+    assert all(torch.equal(v,reference[k]) for k,v in student.state_dict().items())
+    assert result['history'] == expected['history'] and result['selection_score'] == expected['selection_score']
+
+
+def test_resume_interval_keeps_every_cache_key(tmp_path: Path) -> None:
+    """resume_interval only says how often the resume checkpoint is written, so a run finds the same collection,
+    target and policy caches with or without it (DECISIONS 102)."""
+    from chunkratio.pipeline import pipeline
+    cfg = {**load_config('config/crpd/smoke.json'),'output':str(tmp_path/'run')}
+    caches = lambda: sorted(p.name for p in (tmp_path/'run'/'cache').iterdir())
+    pipeline(cfg,'train-policy')
+    before = caches()
+    assert any(name.startswith('policy-') for name in before)
+    pipeline({**cfg,'resume_interval':1},'train-policy')
+    assert caches() == before
+
+
 def test_sampler_choice_is_part_of_every_collection_key(tmp_path: Path) -> None:
     """Switching gpu_sampling on a shared cache must collect afresh, never reuse the other sampler's
     rollouts; the default sampler keeps its existing keys, and batch grouping does not change keys."""
