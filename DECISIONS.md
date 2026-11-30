@@ -844,3 +844,33 @@ distillation stage (`scripts/run_narval.py`); it has no SFT or teacher-DPO code 
     (d) Box: vast.ai instance 63346167, United Kingdom, 4 x H200 NVL (143 GB), on-demand at $18.75/h, running since
     15:27 UTC; setup took 39 s and the 88 GB of checkpoints 81 s. The interruptible Italy box (entry 105) is still
     stopped with its restart queued.
+
+107. **bf16 against FP32 on the 8B teachers, measured before the sweep (on-demand UK box, 4 x H200 NVL, commit
+    b84729f, 30 November 2026). No full-scale training.** (a) Smoke with `--collection-bf16 --no-cudnn-attention
+    --skip-verify`, one GPU per pair, 15:32:56-15:42:23 UTC: all three pairs exit 0 through collection, training,
+    RM selection and the held-out check; wall 366 s (Qwen3 0.6B pair), 567 s (Qwen3-8B), 496 s (Llama), models
+    already downloaded. Their scores are not results (10 steps, 16 held-out prompts).
+    (b) Measurement (one GPU per pair, 15:42-15:45): the candidate chunks of each 8B pair's smoke run rescored by
+    T+ and T0 with the pipeline's `sibling_logprobs`, each in FP32 and under bf16 autocast (cuDNN attention off),
+    after a warm-up pass; and T+ sampling one 32-token chunk per state with `generate_batch`, twice per precision.
+
+    | | Llama 8B pair | Qwen3 8B pair |
+    |---|---:|---:|
+    | States / chunks / sibling pairs | 60 / 239 / 357 | 64 / 252 / 374 |
+    | Scoring, T+ (FP32 / bf16) | 9.93 s / 1.29 s (7.7x) | 10.82 s / 1.57 s (6.9x) |
+    | Scoring, T0 (FP32 / bf16) | 9.91 s / 1.30 s (7.6x) | 10.82 s / 1.57 s (6.9x) |
+    | T+ generation (FP32 / bf16) | 33.98 s / 7.02 s (4.8x) | 38.18 s / 8.81 s (4.3x) |
+    | T+ score error, mean (max); mean score | 0.219 (1.92); 57.96 | 0.163 (1.14); 52.47 |
+    | T0 score error, mean (max); mean score | 0.113 (0.56); 44.36 | 0.109 (0.37); 44.33 |
+    | Teacher gap, mean (median) magnitude, FP32 | 26.27 (14.76) nats | 17.34 (10.78) nats |
+    | Gap error, mean (max); share of mean gap | 0.251 (1.83); 0.95% | 0.203 (1.41); 1.17% |
+    | Pair difference: mean magnitude; error mean (max) | 39.55; 0.352 (1.77) | 27.12; 0.286 (1.63) |
+    | Correlation of pair differences, bf16 with FP32 | 1.0000 | 0.9999 |
+    | Label p at alpha 0.03, gamma 0.05: mean distance from 0.5 | 0.0148 | 0.0102 |
+    | Label error, mean (max) | 0.0001 (0.0006) | 0.0001 (0.0006) |
+    | Pairs whose preferred side flips | 1 of 357 | 1 of 374 |
+
+    (c) Reading. bf16 moves the teacher gap by about 1% of its mean size and the soft labels by 0.0001 on average,
+    against labels that sit 0.010-0.015 from 0.5; one pair in about 360 changes its preferred side. Limits: one
+    smoke-scale sample per pair (60-64 states), the errors are of scoring fixed chunks; a bf16 collection also
+    samples different chunks, which this does not measure. The sweep goes ahead in bf16 on the user's instruction.
