@@ -928,3 +928,8 @@ distillation stage (`scripts/run_narval.py`); it has no SFT or teacher-DPO code 
     CRPD student; the push stage.
     (f) Copies: logs, configs, diagnostics and held-out reports of the smoke, sweep and post hoc runs are in
     `output/vast-2026-11-30-uk/` (ignored by git). The students stay on the box.
+109. **Second push of `crpd-server-fixes` (user instruction, 30 November 2026 UTC: "also push 90 local commits").**
+    The branch was nine commits ahead of origin (054e6c1..4796bed, entries 102-108), so the instruction is read as
+    those nine; there are no ninety. Conflict with CLAUDE.md ("Never push"): an explicit user instruction takes
+    precedence, as in 100 (c). Scope: branch `crpd-server-fixes` only, those nine commits and this entry, a
+    fast-forward from d78c8eb with no force; `main` and `crpd-hda-review` stay at e0a0803; no history rewritten.
