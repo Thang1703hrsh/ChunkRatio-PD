@@ -732,3 +732,28 @@ def test_release_teachers_keeps_results(tmp_path: Path) -> None:
     ta = read_json(Path(read_json(tmp_path/'park'/'target_index.json')['path']))
     tb = read_json(Path(read_json(tmp_path/'release'/'target_index.json')['path']))
     assert ta['pairs'] == tb['pairs']
+
+
+def test_eligible_prompts_reads_the_vocabulary_size_once(tmp_path: Path) -> None:
+    """len(tokenizer) builds the whole vocabulary in the tokenizers library (13-15 ms for Llama-3.1 and Qwen3), so
+    one call per prompt held every full-scale process for 12-14 minutes before its first forward (DECISIONS 111)."""
+    import json
+    from types import SimpleNamespace
+    from chunkratio.pipeline import eligible_prompts
+    class CountingTokenizer:
+        """Vocabulary of 100 tokens that counts how often its size is read."""
+        calls = 0
+        def __len__(self) -> int:
+            type(self).calls += 1
+            return 100
+    path = tmp_path/'prompts.jsonl'
+    path.write_text(''.join(json.dumps({'prompt_ids':[1,2,i+3]})+'\n' for i in range(5)),encoding='utf-8')
+    models = {'student_ref':SimpleNamespace(config=SimpleNamespace(max_position_embeddings=64))}
+    cfg = {'prompts':str(path),'horizon':8,'seed':0}
+    prompts,ineligible = eligible_prompts(cfg,models,[CountingTokenizer()])
+    assert len(prompts) == 5 and not ineligible
+    assert CountingTokenizer.calls == 1
+    # The check itself is unchanged: a token id outside the vocabulary is still rejected.
+    path.write_text(json.dumps({'prompt_ids':[1,100]})+'\n',encoding='utf-8')
+    with pytest.raises(ValueError,match='outside shared vocabulary'):
+        eligible_prompts(cfg,models,[CountingTokenizer()])

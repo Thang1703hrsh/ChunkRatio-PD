@@ -37,8 +37,11 @@ def eligible_prompts(cfg: dict[str,Any], models: dict[str,Any], tokenizers: list
                 for model in models.values()]
     if any(context is None for context in contexts):
         raise ValueError('every model needs a verified context length')
+    # len(tokenizer) builds the whole vocabulary (13-15 ms for Llama-3.1 and Qwen3): read it once, not once per
+    # prompt, which held every full-scale process for 12-14 minutes (DECISIONS 111).
+    vocabulary = len(tokenizers[0])
     for prompt in prompts:
-        if max(prompt['prompt_ids']) >= len(tokenizers[0]):
+        if max(prompt['prompt_ids']) >= vocabulary:
             raise ValueError('canonical prompt token outside shared vocabulary')
     # Pre-generation eligibility rule (§5.2): prompt + H must fit every model; never truncate later.
     # An opt-in max_prompt_tokens also drops rare very long prompts: right padding gives every row of

@@ -969,3 +969,17 @@ distillation stage (`scripts/run_narval.py`); it has no SFT or teacher-DPO code 
     (f) Estimates before the run, not measurements: 55-60 thousand train prompts and 1,600-1,800 optimizer steps
     per pair (from 2,436 and 2,317 pairs for 640 prompts at x10), 5-7 hours in all.
     Status at this commit: **started, no result.**
+111. **`eligible_prompts` read the vocabulary size once per prompt (found at the start of the full run of entry
+    110; no result changes).** `len(tokenizer)` of a fast tokenizer builds the whole vocabulary in the tokenizers
+    library (0.21.4: 12.6 ms for the Llama-3.1 tokenizer and 14.8 ms for Qwen3, measured on the box), and the
+    out-of-vocabulary check called it for every prompt. With the 58,132 prompts of the full subset every process
+    spent 12-14 minutes on one CPU core, its GPU loaded and idle, before its first forward. Observed: the first
+    collection workers ran 10 minutes with all four GPUs at 0%. py-spy cannot attach in the container, so the
+    steps were timed in a separate process: reading and preparing the prompts takes 13 s, the 58,132 calls the
+    rest. A full run starts about 21 such processes (6 collection shards and one training per pair), about 5
+    GPU-hours. At x10 (864 prompts) the loop cost about 12 s per process. Fix: read the size once before the loop.
+    The check is unchanged; `cache_revision()` changes as for any source edit, so the full run was stopped and
+    restarted on this commit before anything had been collected (first start 06:47:09 UTC). The box then runs a
+    commit that is local only until the branch is pushed again. Test:
+    test_eligible_prompts_reads_the_vocabulary_size_once (watched failing: 5 reads for 5 prompts). Suite: 201
+    passed, 1 skipped, and the 3 known failures for the missing `tbpo-baseline` ref.
