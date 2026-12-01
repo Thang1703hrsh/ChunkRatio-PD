@@ -935,3 +935,37 @@ distillation stage (`scripts/run_narval.py`); it has no SFT or teacher-DPO code 
     fast-forward from d78c8eb with no force; `main` and `crpd-hda-review` stay at e0a0803; no history rewritten.
     Done 1 December 2026, 06:17 UTC: origin/crpd-server-fixes d78c8eb -> 76ed463. (The first version of this entry
     gave the date as 30 November; corrected in a follow-up commit, nothing rewritten.)
+
+## Full-scale run on a rented server (user instructions, 1 December 2026)
+
+110. **Full run of the three pairs, parameters fixed before collection (user instructions: "I want full run but with
+    original parameters", then, to the offered option A "Thang's gamma values with bf16 collection": "yes do A,
+    exactly thang's parameters gamma").**
+    (a) Conflicts with CLAUDE.md, where explicit user instructions take precedence: "No full-scale training here"
+    (the training runs on a rented server through `script/server/run_all.py`, not on this machine), and the FP32
+    scoring rule (bf16 collection forwards as in entry 106; softmax, log-softmax and sums stay FP32).
+    (b) Parameters: the full-run command of script/server/README.md on origin/main (e0a0803). Scale `full` (every
+    eligible train and head_val prompt, the 64 select prompts), `--pair-sources within`, alpha 0.03, gamma 0.05
+    (Llama-3.1-8B -> 3.2-1B), 0.05 (Qwen3-8B -> 1.7B) and 0.1 (Qwen3-1.7B -> 0.6B), one pass, 3 selections, batch
+    128, 6 collection shards per pair, the launcher's other defaults. One gamma per pair and no ablation value. The
+    user chose these values after seeing the x10 sweep of entry 108, in which 0.05 was the weakest value for Llama
+    on select RM and 0.1 scored higher for both 8B pairs; the sweep does not change the choice.
+    (c) Departures from that command. `--run-pair-args "--no-cudnn-attention --collection-bf16 --resume-interval
+    400"` (entries 104, 106, 102). Four GPUs instead of two, as two schedulers with two GPUs each (GPUs 0,1: the
+    Llama pair with `--skip-verify`; GPUs 2,3: the Qwen3-8B pair, then the Qwen3-0.6B pair): the box has no Hugging
+    Face token for the gated Meta reference weights, and run_all.py passes `--skip-verify` to every pair it
+    schedules, so only the Llama pair goes without its weight check. Its configs record the reference evidence as
+    "not checked (smoke run, --skip-verify)" although this is a full run. No `--hub-namespace`: nothing is pushed to
+    the Hub (no token on the box; the question about logging in was not answered).
+    (d) Box: vast.ai on-demand instance 63455107 (Louisiana; 4 x H200 NVL of 143 GB, 256 cores, 1.5 TB RAM, 600 GB
+    disk, $16.83 per hour), rented 06:33 UTC, commit d214b94 as on GitHub, torch 2.11.0+cu128, cuDNN 9.19,
+    transformers 4.52.4; evaluation environment lm-eval 0.4.9.2 with transformers 4.56.2. The UK box of entries
+    106-108 could not be restarted (its GPUs were rented out) and stays stopped with the x10 students on it. The
+    Czechia and Italy instances of entry 103 were destroyed on the user's instruction ("also remove unused boxes as
+    well"); their files, which were never copied back, are gone.
+    (e) Order on the box, driver started 06:39:37 UTC: a smoke test of the three pairs with the same flags (10
+    steps, scores mean nothing), then the full run if all three exit 0; every part is rerun-safe and the full run
+    is retried once.
+    (f) Estimates before the run, not measurements: 55-60 thousand train prompts and 1,600-1,800 optimizer steps
+    per pair (from 2,436 and 2,317 pairs for 640 prompts at x10), 5-7 hours in all.
+    Status at this commit: **started, no result.**
