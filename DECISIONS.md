@@ -983,3 +983,17 @@ distillation stage (`scripts/run_narval.py`); it has no SFT or teacher-DPO code 
     commit that is local only until the branch is pushed again. Test:
     test_eligible_prompts_reads_the_vocabulary_size_once (watched failing: 5 reads for 5 prompts). Suite: 201
     passed, 1 skipped, and the 3 known failures for the missing `tbpo-baseline` ref.
+
+112. **Hub push added to the full run of entry 110 (user instructions, 1 December 2026: "also do we have script to
+    upload to HF vukien2301", then "on the .env we have the token").** Entry 110 said no Hub push because the box
+    had no Hugging Face token. The user pointed to their own token file; its write token for the account
+    `vukien2301` was copied to the box alone (one file, mode 600, not a login) and is passed only to the push
+    commands. Each student goes to a private repo `vukien2301/crpd-<pair>-full-<run>`; none of the three target
+    repos existed before (checked), so nothing is overwritten. The push is not a second code path: when a
+    scheduler has ended with exit 0, its own `run_all.py` command is rerun with `--hub-namespace vukien2301`.
+    The hub flags are only part of the push job's command, so the finished jobs keep their marks: checked on the
+    box with `--dry-run` against the 11 marks written so far (all match; `--dry-run` assumes 179 GB per GPU, so
+    the check passes the box's own 140.4 GB). A scheduler that ended with an error is not pushed automatically.
+    The token file is deleted from the box after both schedulers are pushed. Commit e8445b8, which the box runs,
+    was pushed to `origin/crpd-server-fixes` on the user's "yes push it" (entry 111 called it local only).
+    Status at 08:41 UTC: 4 of 6 collection shards done for each 8B pair, no training started. No result yet.
