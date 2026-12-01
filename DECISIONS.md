@@ -997,3 +997,56 @@ distillation stage (`scripts/run_narval.py`); it has no SFT or teacher-DPO code 
     The token file is deleted from the box after both schedulers are pushed. Commit e8445b8, which the box runs,
     was pushed to `origin/crpd-server-fixes` on the user's "yes push it" (entry 111 called it local only).
     Status at 08:41 UTC: 4 of 6 collection shards done for each 8B pair, no training started. No result yet.
+
+113. **Full run of the three pairs, finished (entries 110-112; rented 4 x H200 NVL box, commit e8445b8, 1 December
+    2026 UTC).** All jobs of both schedulers ended with exit 0 on the first attempt (no retry, no interruption).
+    Parameters as fixed in entry 110: `crpd_raw`, alpha 0.03, the README gammas, pair sources "within", one pass,
+    3 selections, bf16 collection, PyTorch's own attention kernels. The Llama pair ran with `--skip-verify`, so
+    its reference weights are recorded as not checked.
+
+    | Pair (gamma) | Pairs / steps | Selected step | Held-out RM, student - rho (64 test prompts) | Wins / losses | EOS rate (rho) | Length (rho) | 4-gram repetition (rho) |
+    |---|---|---:|---|---|---|---|---|
+    | Llama-3.1-8B -> 3.2-1B (0.05) | 207,302 / 1,620 | 1,620 | +0.18 [-0.34, +0.70] | 33 / 24 | 0.94 (0.98) | 292 (245) | 0.173 (0.128) |
+    | Qwen3-8B -> 1.7B (0.05) | 199,868 / 1,562 | 1,562 | +0.92 [+0.36, +1.54] | 37 / 13 | 1.00 (0.97) | 277 (257) | 0.136 (0.131) |
+    | Qwen3-1.7B -> 0.6B (0.1) | 206,614 / 1,615 | 1,078 | +0.28 [-0.29, +0.88] | 27 / 32 | 0.94 (0.98) | 308 (247) | 0.199 (0.150) |
+
+    Only the Qwen3-8B pair has a held-out interval that excludes zero; at equal length (OLS) its difference is
+    +0.96, and on the 62 prompts where both models stopped it is +0.75 (35 wins, 13 losses). The Llama and 0.6B
+    students answer longer, stop less often and repeat more than rho. The 0.6B result does not reproduce the
+    figure quoted in script/server/README.md for gamma 0.1 (+0.64 [0.13, 1.18], 41 wins / 21 losses); this run
+    differs from that one at least in bf16 collection, and the cause was not examined.
+
+    | Pair | Winogrande 5-shot: rho / NARVAL / student | TruthfulQA-MC2: rho / NARVAL / student | Student - rho on TruthfulQA |
+    |---|---|---|---|
+    | Llama-3.1-8B -> 3.2-1B | 62.90 / 62.75 / 63.38 | 43.75 / 50.45 / 43.34 | -0.41 [-0.79, -0.07] |
+    | Qwen3-8B -> 1.7B | 64.17 / 64.72 / 64.09 | 49.55 / 56.95 / 49.80 | +0.25 [+0.02, +0.48] |
+    | Qwen3-1.7B -> 0.6B | 57.85 / 58.72 / 57.93 | 45.91 / 45.15 / 46.16 | +0.25 [-0.12, +0.58] |
+
+    No Winogrande difference between a student and rho is significant (p 0.44, 1.00, 1.00). On TruthfulQA the
+    two 8B-pair students stay about 7 points below NARVAL (-7.11 and -7.16). Selection on the 64 select prompts,
+    selected checkpoint against rho: Llama +0.42 [-0.006, +0.85], Qwen3-8B +0.73 [+0.31, +1.14], 0.6B +0.44
+    [-0.21, +1.09]. The training loss stayed at ln 2 to four digits in all three runs (weighted excess BCE after
+    training 0.0004, 0.00005, 0.0001).
+
+    Times (UTC): box rented 06:33, smoke test of the three pairs 06:39-06:47, run restarted on e8445b8 at 07:00:56
+    (entry 111), all jobs finished 14:24:02, box stopped 14:33:25. Collection: 34 min per shard for Llama and 44
+    min for Qwen3-8B (two shards at a time, 1.7 h and 2.2 h in all), 26 min for the 0.6B pair (one GPU, 2.6 h).
+    Training job: 160 min (Llama), 241 min (Qwen3-8B), 150 min (0.6B), of which optimizer steps and selections
+    54, 91 and 74 min. Held-out 2.6-5.0 min and the benchmarks 1.2-6.4 min per job.
+
+    The longest single stage was not planned for: the post-training diagnostics (`pair_diagnostics` and the
+    candidate masses, which rescore every collected candidate with the student) took 5,983 s, 8,607 s and 4,280 s,
+    5.2 GPU-hours and more than the optimizer steps of all three pairs together (3.6 h). At x10 the same stage
+    took 73 s and 103 s (entry 108), so it grew 82-fold for 63 times the pairs. It prints no progress and sat on
+    the critical path, which is why the run ended at 14:24 and not near 11:30 as estimated at the start. One GPU
+    of the Llama scheduler was idle from 08:47 on, the price of the two schedulers of entry 110. The box cost
+    about $135 at its listed $16.83 per hour for 8.0 h (not read from the invoice).
+
+    Students pushed by the launcher's own push stage (entry 112), private, sha256 of the weights verified:
+    `vukien2301/crpd-llama31_8b_to_llama32_1b-full-crpd_raw-alpha0p03-gamma0p05-within@3e8cbc186f91`,
+    `vukien2301/crpd-qwen3_8b_to_1p7b-full-crpd_raw-alpha0p03-gamma0p05-within@f389019cf376`,
+    `vukien2301/crpd-qwen3_1p7b_to_0p6b-full-crpd_raw-alpha0p03-gamma0p1-within@8d1401db5e5e`. The token file was
+    removed from the box by the push script. Logs, configs, diagnostics, held-out and benchmark files were
+    copied to `output/vast-2026-12-01-louisiana/` (not versioned). Not copied: the collection caches and resume
+    checkpoints (67 GB; the link to this machine gave 0.3 MB/s), which exist only on the stopped box.
+    Not done: MT-Bench, AlpacaEval, more seeds, a second gamma, the Llama reference-weight check.
